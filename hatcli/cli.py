@@ -397,6 +397,15 @@ def test_hello():
 
 
 @app.command()
+def tui() -> None:
+    """Inicia a interface visual (TUI) profissional da hatcli."""
+    from .tui.app import HatTUIApp
+
+    app_tui = HatTUIApp()
+    app_tui.run()
+
+
+@app.command()
 def version() -> None:
     """Mostra a versão da hatcli."""
     from . import __version__
