@@ -44,6 +44,39 @@ hatcli agent run coder "Refatore o arquivo src/utils.py"
 - `hatcli/agents/` — agentes built-in (assistentes especializados)
 - `skills_custom/` — suas skills customizadas (exemplo em `skills_custom/`)
 
+## Sessões de conversa (memória)
+
+A hatcli pode salvar o histórico de uma conversa e retomá-la depois. No modo interativo:
+
+```
+/session novo projeto-x    # inicia uma nova sessão
+/session usar projeto-x    # carrega uma sessão existente
+/session list              # lista sessões salvas
+/session salvar            # salva a sessão ativa
+/session deletar projeto-x # remove uma sessão
+```
+
+O histórico é salvo em `.hatcli/sessions/` (arquivo JSON).
+
+## Skills de Git
+
+Skills prontas para trabalhar com repositórios Git:
+
+| Skill | Descrição |
+|-------|-----------|
+| `git_status` | Estado atual do repositório |
+| `git_log` | Histórico de commits recentes |
+| `git_diff` | Diferenças não commitadas |
+| `git_branch` | Branches locais |
+| `git_commit` | Commit com mensagem informada |
+
+Exemplo:
+
+```bash
+hatcli skill run git_status
+hatcli skill run git_commit "corrige bug no parser"
+```
+
 ## Criando suas próprias skills
 
 Uma skill é uma função Python que recebe uma string e retorna uma string.
