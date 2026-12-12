@@ -1,22 +1,25 @@
 """Motor de conversa da hatcli.
 
 Orquestra: provedor LLM -> ferramentas nativas -> skills -> agentes -> resposta.
+Inclui suporte a contexto via @arquivo e validacao de seguranca para comandos shell.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Optional
 
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
-from rich.syntax import Syntax
-from rich.table import Table
 from rich.prompt import Prompt
 
 from .config import CONFIG
 from .provider import get_provider, LLMMessage, LLMTool
 from .tools import TOOL_DEFS, execute_tool, NATIVE_TOOLS
+from .security import security_policy
+from .context import inject_context
 from .skills import builtin as _builtin_skills  # noqa: F401  registra skills built-in
 from .skills import git_skills as _git_skills  # noqa: F401  registra skills de Git
 from .skills.registry import skill_registry
@@ -65,11 +68,21 @@ class HatChat:
         name = tool_call.get("name") or tool_call.get("id") or ""
         raw_args = tool_call.get("arguments", {})
         if isinstance(raw_args, str):
-            import json as _json
             try:
-                raw_args = _json.loads(raw_args)
+                raw_args = json.loads(raw_args)
             except Exception:
                 raw_args = {"args": raw_args}
+
+        # Seguranca: bloquear comandos shell perigosos
+        if name == "run_shell":
+            command = raw_args.get("command", "")
+            bloqueado, motivo = security_policy.check(command)
+            if bloqueado:
+                return (
+                    f"ERRO de seguranca: comando bloqueado pela política de segurança.\n"
+                    f"Motivo: {motivo}\n"
+                    f"Comando: {command}"
+                )
 
         # Se for uma skill exposta como tool_*
         if name.startswith("skill_"):
@@ -83,7 +96,6 @@ class HatChat:
         if not response.tool_calls:
             return response.content
 
-        # Adiciona a mensagem do assistant com tool_calls
         self.messages.append(
             LLMMessage(role="assistant", content=response.content, tool_calls=response.tool_calls)
         )
@@ -100,7 +112,6 @@ class HatChat:
                 )
             )
 
-        # Chama o modelo novamente com os resultados das tools
         tools = self._build_tools()
         response2 = self.provider.chat(self.messages, tools=tools)
         if response2.tool_calls:
@@ -109,7 +120,14 @@ class HatChat:
 
     def ask(self, user_text: str) -> str:
         """Envia uma mensagem única e retorna a resposta (com execução de tools)."""
-        self.messages.append(LLMMessage(role="user", content=user_text))
+        # Processa contexto @arquivo
+        processed_text, refs = inject_context(user_text)
+        if refs:
+            for ref in refs:
+                if ref.error:
+                    console.print(f"[yellow]Aviso:[/yellow] {ref.error}")
+
+        self.messages.append(LLMMessage(role="user", content=processed_text))
         tools = self._build_tools()
         response = self.provider.chat(self.messages, tools=tools)
         final = self._run_tool_loop(response)
@@ -136,11 +154,14 @@ class HatChat:
         console.print(Panel.fit(
             "[bold]hatcli[/bold] - modo interativo\n"
             "Digite sua mensagem. Comandos especiais:\n"
-            "  /agent <nome> <msg>  - executa um agente\n"
-            "  /skill <nome> <args> - executa uma skill\n"
-            "  /list agents         - lista agentes\n"
-            "  /list skills         - lista skills\n"
-            "  /sair ou /exit       - encerra",
+            "  /agent <nome> <msg>    - executa um agente\n"
+            "  /skill <nome> <args>   - executa uma skill\n"
+            "  /session <sub> <nome>  - gerencia sessoes (novo|usar|list|salvar|deletar)\n"
+            "  /list agents           - lista agentes\n"
+            "  /list skills           - lista skills\n"
+            "  /list sessions         - lista sessoes salvas\n"
+            "  @arquivo.ext           - inclui o conteúdo de um arquivo na conversa\n"
+            "  /sair ou /exit         - encerra",
             title="hatcli",
             border_style="cyan",
         ))
@@ -195,6 +216,7 @@ class HatChat:
 
     # ------------------------------------------------------------------ #
     def _list_agents(self) -> None:
+        from rich.table import Table
         tabela = Table(title="Agentes disponíveis")
         tabela.add_column("Nome", style="cyan")
         tabela.add_column("Descrição", style="white")
@@ -203,6 +225,7 @@ class HatChat:
         console.print(tabela)
 
     def _list_skills(self) -> None:
+        from rich.table import Table
         tabela = Table(title="Skills disponíveis")
         tabela.add_column("Nome", style="cyan")
         tabela.add_column("Descrição", style="white")
@@ -210,12 +233,12 @@ class HatChat:
             tabela.add_row(s.name, s.description)
         console.print(tabela)
 
-    # -------------------- sessões --------------------
     def _list_sessions_cmd(self) -> None:
         nomes = list_sessions()
         if not nomes:
             console.print("[dim]Nenhuma sessão salva.[/dim]")
             return
+        from rich.table import Table
         tabela = Table(title="Sessões salvas")
         tabela.add_column("Nome", style="cyan")
         for n in nomes:

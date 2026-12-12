@@ -1,86 +1,154 @@
 # hatcli
 
-Sua própria ferramenta de programação, inspirada no melhor do OpenCode, Codex CLI e Claude Code, com suporte nativo a **skills** e **agentes**.
+Sua própria ferramenta de programação, inspirada no melhor do OpenCode, Codex CLI e Claude Code, com suporte nativo a **skills**, **agentes**, **memória de sessão**, **contexto de arquivos** e **validação de segurança**.
 
-## Instalação
+---
+
+## 🚀 Instalação rápida
 
 ```bash
+git clone https://github.com/hudsonrj/hatcli.git
+cd hatcli
+python3 -m venv .venv --without-pip
+curl -sS https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+.venv/bin/python /tmp/get-pip.py
+source .venv/bin/activate
 pip install -e .
+cp .env.example .env
 ```
 
-## Configuração
+Edite o `.env` com suas chaves de API ou use um modelo local via Ollama.
 
-Crie um arquivo `.env` na raiz do projeto:
+---
 
-```ini
-OPENAI_API_KEY=sk-...
-ANTHROPIC_API_KEY=sk-...
-# ou use um modelo local via Ollama
-OLLAMA_BASE_URL=http://localhost:11434
-```
-
-## Uso rápido
+## ⚡ Uso rápido
 
 ```bash
+# Pergunta única
+hatcli ask "Crie uma função Python que calcula fibonacci"
+
 # Modo interativo (chat)
 hatcli chat
-
-# Pergunta rápida
-hatcli ask "Crie uma função em Python que calcula fibonacci"
+hatcli chat --sessao meu-projeto   # carrega/cria uma sessão
 
 # Listar e executar skills
 hatcli skill list
-hatcli skill run shell "ls -la"
+hatcli skill run calcular "2 + 3 * 4"
+hatcli skill run git_status
 
 # Listar e executar agentes
 hatcli agent list
-hatcli agent run coder "Refatore o arquivo src/utils.py"
+hatcli agent run coder "Refatore este arquivo"
+hatcli agent run revisor "def foo(): pass"
+hatcli agent run arquiteto "Projete uma API REST"
+hatcli agent run testador "Gere testes para a função soma"
+
+# Verificar saúde da instalação
+hatcli doctor
+
+# Inicializar um novo projeto
+hatcli init meu-projeto
+
+# Configuração interativa
+hatcli config-setup
 ```
 
-## Estrutura
+---
 
-- `hatcli/` — código-fonte da ferramenta
-- `hatcli/skills/` — skills built-in (ferramentas especializadas)
-- `hatcli/agents/` — agentes built-in (assistentes especializados)
-- `skills_custom/` — suas skills customizadas (exemplo em `skills_custom/`)
+## 🧠 Funcionalidades principais
 
-## Sessões de conversa (memória)
+### 1. Múltiplos provedores de LLM
+- **OpenAI** e APIs compatíveis (Groq, Together, etc.)
+- **Anthropic** (Claude)
+- **Ollama** (modelos locais)
 
-A hatcli pode salvar o histórico de uma conversa e retomá-la depois. No modo interativo:
+Configure em `DEFAULT_PROVIDER` no arquivo `.env`.
+
+### 2. Skills (ferramentas especializadas)
+
+Skills são funções Python que a hatcli pode executar. Elas são expostas automaticamente ao LLM como ferramentas (function calling).
+
+**Skills built-in:**
+
+| Skill | Descrição |
+|-------|-----------|
+| `ola` | Saudação de exemplo |
+| `contar_palavras` | Conta palavras e caracteres |
+| `inverter` | Inverte uma string |
+| `maiusculo` | Converte para maiúsculas |
+| `data_hora` | Data e hora atual |
+| `calcular` | Expressão matemática simples |
+| `listar_diretorio` | Lista conteúdo de um diretório |
+| `git_status` | Estado do repositório Git |
+| `git_log` | Histórico de commits |
+| `git_diff` | Diferenças não commitadas |
+| `git_branch` | Branches locais |
+| `git_commit "msg"` | Commit com mensagem |
+
+**Ferramentas nativas (chamadas pelo LLM):**
+- `run_shell` — executa comando de shell
+- `read_file` — lê arquivo
+- `write_file` — escreve arquivo
+- `list_files` — lista arquivos (glob)
+- `grep_files` — busca texto em arquivos
+
+### 3. Agentes (assistentes especializados)
+
+Agentes têm um `system_prompt` que define seu comportamento especializado.
+
+| Agente | Descrição |
+|--------|-----------|
+| `geral` | Assistente de propósito geral |
+| `coder` | Programador sênior (escreve/refatora código) |
+| `pesquisador` | Pesquisa e resumos |
+| `revisor` | Revisa código (bugs, segurança, code smells) |
+| `arquiteto` | Arquitetura de software e design de sistemas |
+| `testador` | Qualidade de software e criação de testes |
+
+### 4. Memória de sessão
+
+Salve e retome conversas exatamente de onde parou. No modo interativo:
 
 ```
-/session novo projeto-x    # inicia uma nova sessão
+/session novo projeto-x    # cria uma nova sessão
 /session usar projeto-x    # carrega uma sessão existente
 /session list              # lista sessões salvas
 /session salvar            # salva a sessão ativa
 /session deletar projeto-x # remove uma sessão
 ```
 
-O histórico é salvo em `.hatcli/sessions/` (arquivo JSON).
+O histórico é salvo em `.hatcli/sessions/` (arquivos JSON).
 
-## Skills de Git
-
-Skills prontas para trabalhar com repositórios Git:
-
-| Skill | Descrição |
-|-------|-----------|
-| `git_status` | Estado atual do repositório |
-| `git_log` | Histórico de commits recentes |
-| `git_diff` | Diferenças não commitadas |
-| `git_branch` | Branches locais |
-| `git_commit` | Commit com mensagem informada |
-
-Exemplo:
-
+Também pode iniciar direto com uma sessão:
 ```bash
-hatcli skill run git_status
-hatcli skill run git_commit "corrige bug no parser"
+hatcli chat --sessao projeto-x
 ```
 
-## Criando suas próprias skills
+### 5. Contexto de arquivos (@arquivo)
 
-Uma skill é uma função Python que recebe uma string e retorna uma string.
-Exemplo (`skills_custom/minha_skill.py`):
+Inclua o conteúdo de qualquer arquivo na sua conversa usando a notação `@caminho/arquivo`:
+
+```
+@src/main.py Explique o que este código faz e sugira melhorias.
+```
+
+O conteúdo do arquivo é injetado automaticamente no contexto do LLM.
+
+### 6. Validação de segurança
+
+Comandos perigosos são bloqueados automaticamente:
+- `rm -rf /` e `rm -rf ~`
+- Fork bombs
+- `mkfs`, `dd` em dispositivos
+- `chmod 777` recursivo na raiz
+- Desligamento/reinício do sistema
+- `curl ... \| bash` (pipe remoto para shell)
+
+### 7. Sistema de plugins dinâmicos
+
+Coloque arquivos `.py` nas pastas `skills_custom/` e `agents_custom/` e eles serão carregados automaticamente na inicialização.
+
+Exemplo de skill customizada (`skills_custom/minha_skill.py`):
 
 ```python
 from hatcli.skills.registry import skill_registry
@@ -95,33 +163,97 @@ skill_registry.register(
 )
 ```
 
-Depois importe o módulo no seu ponto de entrada (ou rode `hatcli skill run minha_skill "texto"`).
-
-## Criando seus próprios agentes
-
-Um agente tem um `system_prompt` que define seu comportamento:
+Exemplo de agente customizado (`agents_custom/meu_agente.py`):
 
 ```python
 from hatcli.agents.registry import agent_registry
 
-def revisor_de_codigo(mensagem: str) -> str:
-    return f"[Revisor] Analisando: {mensagem}"
+def meu_agente(mensagem: str) -> str:
+    return f"Resposta do meu agente: {mensagem}"
 
 agent_registry.register(
-    "revisor",
-    "Revisa código e sugere melhorias.",
-    "Você é um revisor de código sênior e detalhista.",
-    revisor_de_codigo,
+    "meu_agente",
+    "Meu agente personalizado.",
+    "Você é um assistente especializado.",
+    meu_agente,
 )
 ```
 
-Use com `hatcli agent run revisor "revise este código"`.
+### 8. Comando init
 
-## Providedores de modelo suportados
+Crie um novo projeto com estrutura padrão:
 
-- `openai` — OpenAI e APIs compatíveis (Groq, Together, etc.)
-- `anthropic` — Claude (Anthropic)
-- `ollama` — Modelos locais via Ollama
+```bash
+hatcli init meu-projeto
+cd meu-projeto
+cp .env.example .env
+pip install -e .
+hatcli chat
+```
 
-Escolha em `DEFAULT_PROVIDER` no arquivo `.env`.
+Estrutura criada:
+```
+meu-projeto/
+├── .env.example
+├── .gitignore
+├── README.md
+├── src/
+│   ├── __init__.py
+│   └── main.py
+├── tests/
+│   ├── __init__.py
+│   └── test_main.py
+├── docs/
+├── skills_custom/
+└── agents_custom/
+```
 
+---
+
+## 📁 Estrutura do repositório
+
+```
+hatcli/
+├── hatcli/                 # código-fonte
+│   ├── __init__.py
+│   ├── cli.py              # ponto de entrada (Typer)
+│   ├── config.py           # leitura de .env e variáveis de ambiente
+│   ├── provider.py         # interface base de provedores LLM
+│   ├── openai_provider.py  # OpenAI e compatíveis
+│   ├── anthropic_provider.py
+│   ├── ollama_provider.py  # modelo local
+│   ├── tools.py            # 5 ferramentas nativas + execução
+│   ├── chat.py             # motor de conversa + loop interativo
+│   ├── security.py         # validação de comandos perigosos
+│   ├── context.py          # processamento de @arquivo
+│   ├── plugins.py          # sistema de plugins dinâmicos
+│   ├── session.py          # memória de sessão (JSON)
+│   ├── skills/             # sistema de skills
+│   │   ├── base.py
+│   │   ├── registry.py
+│   │   ├── builtin.py      # skills built-in
+│   │   └── git_skills.py   # skills de Git
+│   └── agents/             # sistema de agentes
+│       ├── base.py
+│       ├── registry.py
+│       └── builtin.py      # agentes built-in
+├── skills_custom/          # suas skills customizadas (exemplo)
+├── agents_custom/          # seus agentes customizados (exemplo)
+├── .env.example            # variáveis de ambiente de exemplo
+├── .env                    # configuração ativa (não versionado)
+├── .gitignore
+├── pyproject.toml          # pacote instalável
+└── README.md
+```
+
+---
+
+## 🛠️ Criando suas próprias skills e agentes
+
+Tanto skills quanto agentes podem ser criados em qualquer lugar e registrados dinamicamente. Veja exemplos em `skills_custom/` e `agents_custom/`.
+
+---
+
+## 📄 Licença
+
+MIT

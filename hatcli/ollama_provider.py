@@ -13,6 +13,11 @@ class OllamaProvider(BaseProvider):
         super().__init__(config)
         self.base_url = config.ollama_base_url.rstrip("/")
         self.model = config.ollama_model
+        self._tool_counter = 0
+
+    def _next_tool_id(self) -> str:
+        self._tool_counter += 1
+        return f"call_{self._tool_counter}"
 
     def chat(
         self,
@@ -57,8 +62,8 @@ class OllamaProvider(BaseProvider):
             content=content,
             tool_calls=[
                 {
-                    "id": tc.get("function", {}).get("name"),
-                    "name": tc.get("function", {}).get("name"),
+                    "id": tc.get("id") or self._next_tool_id(),
+                    "name": tc.get("function", {}).get("name", ""),
                     "arguments": tc.get("function", {}).get("arguments", {}),
                 }
                 for tc in tool_calls

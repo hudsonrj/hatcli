@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
+from typing import Optional
+from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
 from rich.table import Table
+from rich.prompt import Prompt, Confirm
 
 from .config import CONFIG
 from .provider import get_provider
 from .chat import HatChat
 from .skills import skill_registry
 from .agents import agent_registry
+from .plugins import load_skills_from_folder, load_agents_from_folder
+from .session import list_sessions, SESSIONS_DIR
 
 # garante que built-ins estejam registrados
 from .skills import builtin as _skills_builtin  # noqa: F401
@@ -28,8 +34,8 @@ app = typer.Typer(
 console = Console()
 
 
-def _chat() -> HatChat:
-    return HatChat()
+def _chat(session_name: Optional[str] = None) -> HatChat:
+    return HatChat(session_name=session_name)
 
 
 @app.command()
@@ -52,16 +58,21 @@ def ask(
 
 
 @app.command()
-def chat() -> None:
+def chat(
+    sessao: Optional[str] = typer.Option(None, "--sessao", "-s", help="Nome da sessão para carregar/criar"),
+) -> None:
     """Modo interativo de conversa com a hatcli."""
     problemas = CONFIG.validate()
     if problemas:
         console.print("[bold yellow]Aviso:[/bold yellow] configure pelo menos um provedor LLM (.env).")
         for p in problemas:
             console.print(f"  - {p}")
-    _chat().interactive()
+    _chat(session_name=sessao).interactive()
 
 
+# ------------------------------------------------------------------ #
+# Skill group
+# ------------------------------------------------------------------ #
 skill_app = typer.Typer(name="skill", help="Gerenciar skills da hatcli.")
 
 
@@ -86,6 +97,12 @@ def skill_run(
     console.print(Panel(Markdown(resposta), title=f"skill: {nome}", border_style="yellow"))
 
 
+app.add_typer(skill_app)
+
+
+# ------------------------------------------------------------------ #
+# Agent group
+# ------------------------------------------------------------------ #
 agent_app = typer.Typer(name="agent", help="Gerenciar agentes da hatcli.")
 
 
@@ -110,10 +127,47 @@ def agent_run(
     console.print(Panel(Markdown(resposta), title=f"agente: {nome}", border_style="magenta"))
 
 
-app.add_typer(skill_app)
 app.add_typer(agent_app)
 
 
+# ------------------------------------------------------------------ #
+# Session group
+# ------------------------------------------------------------------ #
+session_app = typer.Typer(name="session", help="Gerenciar sessões de conversa.")
+
+
+@session_app.command("list")
+def session_list() -> None:
+    """Lista sessões salvas."""
+    nomes = list_sessions()
+    if not nomes:
+        console.print("[dim]Nenhuma sessão salva.[/dim]")
+        return
+    tabela = Table(title="Sessões salvas")
+    tabela.add_column("Nome", style="cyan")
+    for n in nomes:
+        tabela.add_row(n)
+    console.print(tabela)
+
+
+@session_app.command("deletar")
+def session_delete(
+    nome: str = typer.Argument(..., help="Nome da sessão para deletar"),
+) -> None:
+    """Deleta uma sessão salva."""
+    from .session import delete_session
+    if delete_session(nome):
+        console.print(f"[green]Sessão '{nome}' deletada.[/green]")
+    else:
+        console.print(f"[yellow]Sessão '{nome}' não encontrada.[/yellow]")
+
+
+app.add_typer(session_app)
+
+
+# ------------------------------------------------------------------ #
+# Config
+# ------------------------------------------------------------------ #
 @app.command()
 def config() -> None:
     """Mostra a configuração atual (sem expor segredos)."""
@@ -128,7 +182,218 @@ def config() -> None:
     tabela.add_row("temperature", str(CONFIG.temperature))
     tabela.add_row("openai_api_key", "configurada" if CONFIG.openai_api_key else "não")
     tabela.add_row("anthropic_api_key", "configurada" if CONFIG.anthropic_api_key else "não")
+    tabela.add_row("google_api_key", "configurada" if CONFIG.google_api_key else "não")
+    tabela.add_row("sessions_dir", str(SESSIONS_DIR))
     console.print(tabela)
+
+
+@app.command()
+def config_setup() -> None:
+    """Configuração interativa da hatcli (cria/atualiza o arquivo .env)."""
+    env_path = Path(".env")
+    exemplo_path = Path(".env.example")
+
+    valores: dict[str, str] = {}
+
+    console.print(Panel.fit("[bold]Configuração interativa da hatcli[/bold]", border_style="cyan"))
+
+    provedor = Prompt.ask(
+        "Provedor LLM padrão",
+        choices=["openai", "anthropic", "ollama"],
+        default=CONFIG.provider or "openai",
+    )
+    valores["DEFAULT_PROVIDER"] = provedor
+
+    if provedor == "openai":
+        valores["OPENAI_API_KEY"] = Prompt.ask("OPENAI_API_KEY", password=True)
+        valores["DEFAULT_MODEL"] = Prompt.ask("Modelo padrão", default="gpt-4o-mini")
+    elif provedor == "anthropic":
+        valores["ANTHROPIC_API_KEY"] = Prompt.ask("ANTHROPIC_API_KEY", password=True)
+        valores["DEFAULT_MODEL"] = Prompt.ask("Modelo padrão", default="claude-3-haiku-20240307")
+    else:
+        valores["OLLAMA_BASE_URL"] = Prompt.ask("Ollama base URL", default="http://localhost:11434")
+        valores["OLLAMA_MODEL"] = Prompt.ask("Modelo Ollama", default="llama3.2:1b")
+
+    valores["MAX_TOKENS"] = Prompt.ask("Max tokens", default="4096")
+    valores["TEMPERATURE"] = Prompt.ask("Temperature", default="0.7")
+
+    linhas = [f"{k}={v}" for k, v in valores.items()]
+    conteudo = "\n".join(linhas) + "\n"
+
+    if Confirm.ask(f"Gravar configuração em '{env_path}'?", default=True):
+        env_path.write_text(conteudo, encoding="utf-8")
+        console.print(f"[green]Configuração gravada em {env_path}[/green]")
+        console.print("[dim]Recarregue a hatcli para aplicar as mudanças.[/dim]")
+
+
+# ------------------------------------------------------------------ #
+# Doctor
+# ------------------------------------------------------------------ #
+@app.command()
+def doctor() -> None:
+    """Verifica a saúde da instalação da hatcli."""
+    console.print(Panel.fit("[bold]hatcli doctor[/bold] - verificação de saúde", border_style="cyan"))
+
+    problemas = 0
+
+    # 1. Configuração
+    console.print("\n[bold]1. Configuração[/bold]")
+    cfg_problemas = CONFIG.validate()
+    if cfg_problemas:
+        problemas += len(cfg_problemas)
+        for p in cfg_problemas:
+            console.print(f"  [red]✗[/red] {p}")
+    else:
+        console.print("  [green]✓[/green] Configuração válida")
+
+    # 2. Provedor
+    console.print("\n[bold]2. Provedor LLM[/bold]")
+    try:
+        prov = get_provider(CONFIG)
+        console.print(f"  [green]✓[/green] Provedor '{CONFIG.provider}' instanciado com sucesso")
+    except Exception as exc:
+        problemas += 1
+        console.print(f"  [red]✗[/red] Falha ao instanciar provedor: {exc}")
+
+    # 3. Skills
+    console.print("\n[bold]3. Skills[/bold]")
+    skills = skill_registry.list()
+    console.print(f"  [green]✓[/green] {len(skills)} skill(s) registrada(s)")
+    for s in skills:
+        console.print(f"      - {s.name}: {s.description}")
+
+    # 4. Agentes
+    console.print("\n[bold]4. Agentes[/bold]")
+    agentes = agent_registry.list()
+    console.print(f"  [green]✓[/green] {len(agentes)} agente(s) registrado(s)")
+    for a in agentes:
+        console.print(f"      - {a.name}: {a.description}")
+
+    # 5. Sessões
+    console.print("\n[bold]5. Sessões[/bold]")
+    sessoes = list_sessions()
+    console.print(f"  [green]✓[/green] {len(sessoes)} sessão(ões) salva(s)")
+
+    # 6. Git
+    console.print("\n[bold]6. Git[/bold]")
+    import subprocess
+    try:
+        resultado = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True)
+        if resultado.returncode == 0:
+            console.print("  [green]✓[/green] Repositório Git detectado")
+        else:
+            console.print("  [yellow]![/yellow] Não está dentro de um repositório Git")
+    except FileNotFoundError:
+        problemas += 1
+        console.print("  [red]✗[/red] Git não encontrado no PATH")
+
+    # Resumo
+    console.print("\n" + "=" * 50)
+    if problemas == 0:
+        console.print("[bold green]Tudo OK! A hatcli está pronta para uso.[/bold green]")
+    else:
+        console.print(f"[bold red]{problemas} problema(s) encontrado(s).[/bold red]")
+
+
+# ------------------------------------------------------------------ #
+# Init
+# ------------------------------------------------------------------ #
+@app.command()
+def init(
+    nome: str = typer.Argument("meu-projeto", help="Nome do projeto a ser criado"),
+) -> None:
+    """Inicializa um novo projeto com estrutura padrão da hatcli."""
+    from .tools import write_file, run_shell
+
+    destino = Path(nome)
+    if destino.exists():
+        console.print(f"[bold red]ERRO:[/bold red] O diretório '{nome}' já existe.")
+        raise typer.Exit(1)
+
+    destino.mkdir(parents=True, exist_ok=True)
+
+    # Estrutura de pastas
+    (destino / "src").mkdir()
+    (destino / "tests").mkdir()
+    (destino / "docs").mkdir()
+    (destino / "skills_custom").mkdir()
+    (destino / "agents_custom").mkdir()
+
+    # Arquivos
+    write_file(str(destino / ".env.example"), """# Provedores de modelo
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+GOOGLE_API_KEY=
+
+# Modelo local (Ollama)
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.2:1b
+
+# Provedor padrão (openai | anthropic | ollama)
+DEFAULT_PROVIDER=ollama
+
+# Modelo padrão
+DEFAULT_MODEL=llama3.2:1b
+
+# Configurações
+MAX_TOKENS=4096
+TEMPERATURE=0.7
+""")
+
+    write_file(str(destino / ".gitignore"), """.venv/
+.env
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.dist-info/
+.build/
+.coverage
+.pytest_cache/
+.tox/
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+.hatcli/
+""")
+
+    write_file(str(destino / "README.md"), f"""# {nome}
+
+Projeto gerado pela hatcli.
+
+## Uso
+
+```bash
+pip install -e .
+hatcli chat
+```
+""")
+
+    write_file(str(destino / "src" / "__init__.py"), '"""Pacote principal."""\n')
+    write_file(str(destino / "src" / "main.py"), '''def hello():
+    return "Olá do projeto gerado pela hatcli!"
+
+
+if __name__ == "__main__":
+    print(hello())
+''')
+    write_file(str(destino / "tests" / "__init__.py"), "")
+    write_file(str(destino / "tests" / "test_main.py"), '''from src.main import hello
+
+
+def test_hello():
+    assert hello() == "Olá do projeto gerado pela hatcli!"
+''')
+    write_file(str(destino / "skills_custom" / "__init__.py"), "")
+    write_file(str(destino / "agents_custom" / "__init__.py"), "")
+
+    console.print(f"[green]Projeto '{nome}' criado com sucesso![/green]")
+    console.print(f"  cd {nome}")
+    console.print("  cp .env.example .env")
+    console.print("  pip install -e .")
+    console.print("  hatcli chat")
 
 
 @app.command()
