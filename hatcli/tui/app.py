@@ -210,7 +210,7 @@ class HatTUIApp(App):
 
     .skill-item.selected, .agent-item.selected, .session-item.selected {
         background: $primary;
-        color: $text-on-primary;
+        color: $text-primary;
     }
 
     .tool-widget {
@@ -257,11 +257,11 @@ class HatTUIApp(App):
             # Sidebar
             with Vertical(id="sidebar"):
                 yield Label("hatcli", id="sidebar-title")
-                yield Label("Sessões", id="sidebar-section-title")
+                yield Label("Sessões", classes="sidebar-section-title")
                 yield ListView(id="session-list", classes="sidebar-section")
-                yield Label("Skills", id="sidebar-section-title")
+                yield Label("Skills", classes="sidebar-section-title")
                 yield ListView(id="skill-list", classes="sidebar-section")
-                yield Label("Agentes", id="sidebar-section-title")
+                yield Label("Agentes", classes="sidebar-section-title")
                 yield ListView(id="agent-list", classes="sidebar-section")
 
             # Área principal de chat
@@ -312,7 +312,7 @@ class HatTUIApp(App):
             list_view.append(ListItem(Label(skill.name, classes="skill-item")))
 
     def _load_agents(self) -> None:
-        list_view = self.query_one("#agent_list", ListView)
+        list_view = self.query_one("#agent-list", ListView)
         list_view.clear()
         for agent in agent_registry.list():
             list_view.append(ListItem(Label(agent.name, classes="agent-item")))

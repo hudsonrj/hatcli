@@ -26,10 +26,22 @@ from .session import list_sessions, SESSIONS_DIR
 from .skills import builtin as _skills_builtin  # noqa: F401
 from .agents import builtin as _agents_builtin  # noqa: F401
 
+def _default_callback(ctx: typer.Context) -> None:
+    """Callback executado quando nenhum comando é fornecido: abre a TUI por padrão."""
+    if ctx.invoked_subcommand is None:
+        from .tui.app import HatTUIApp
+
+        hat_tui = HatTUIApp()
+        hat_tui.run()
+        raise typer.Exit()
+
+
 app = typer.Typer(
     name="hatcli",
     help="hatcli - sua própria ferramenta de programação com suporte a skills e agentes.",
     rich_markup_mode="rich",
+    invoke_without_command=True,
+    callback=_default_callback,
 )
 console = Console()
 
