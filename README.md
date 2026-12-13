@@ -288,6 +288,99 @@ agent_registry.register(
 
 ---
 
+## 🎯 Modelos Customizados (especialistas por tópico)
+
+Crie modelos especializados combinando modelo base + system prompt personalizado + arquivos de contexto + skills específicas + regras de comportamento.
+
+### Criar um modelo
+
+```bash
+# Criação interativa
+hatcli model create meu-especialista "Especialista em segurança Python" --base qwen4:35b-a3b
+
+# Lista modelos
+hatcli model list
+
+# Usa um modelo (mensagem única)
+hatcli model use meu-especialista "revise este código"
+
+# Chat interativo com o modelo
+hatcli chat --model meu-especialista
+```
+
+### Adicionar RAG (busca em documentos)
+
+O RAG indexa documentos e injeta automaticamente as partes relevantes no contexto antes de gerar a resposta:
+
+```bash
+# Adiciona um arquivo ao índice RAG do modelo
+hatcli model rag-add meu-especialista documentacao.pdf
+
+# Adiciona um diretório inteiro
+hatcli model rag-add meu-especialista ./docs/
+
+# Lista modelos (mostra quais têm RAG)
+hatcli model list
+```
+
+### Exportar e importar modelos
+
+```bash
+# Exporta para JSON
+hatcli model export meu-especialista meu-especialista.json
+
+# Importa de JSON
+hatcli model import meu-especialista.json
+```
+
+### Modelos de exemplo incluídos
+
+O repositório inclui dois modelos prontos:
+
+| Nome | Modelo Base | Especialidade | RAG |
+|------|-------------|---------------|-----|
+| `revisor-python` | qwen4:35b-a3b | Revisão de código Python (PEP 8, segurança, testes) | ✓ |
+| `especialista-docker` | llama3.2:1b | Docker, containers e orquestração | ✓ |
+
+---
+
+## 🧠 Skills Avançadas (Superpowers, FundSkills, Skill Creator)
+
+### FundSkills (12 habilidades fundamentais)
+Habilidades essenciais para operação autônoma: ler/escrever arquivos, executar comandos, buscar texto, criar projetos, calcular, data/hora, etc.
+
+### Superpowers (15 skills em 4 grupos)
+Inspirado no Superpowers de Jesse Vincent:
+
+| Grupo | Skills |
+|-------|--------|
+| **Process** | brainstorming, writing-plans, executing-plans, subagent-driven-development, dispatching-parallel-agents |
+| **Quality** | test-driven-development, systematic-debugging, verification-before-completion |
+| **Review & Git** | requesting-code-review, receiving-code-review, using-git-worktrees, finishing-a-development-branch |
+| **Meta** | using-superpowers, writing-skills, diagnosing-superpowers |
+
+### Skill Creator
+Cria novas skills de forma iterativa:
+
+```bash
+# Etapa 1: Captura a intenção
+hatcli skill run skill_creator_interview ""
+
+# Etapa 2: Escreve a skill (forneça JSON com nome, descricao, funcao, quando_usar)
+hatcli skill run skill_creator_write '{"nome": "minha-skill", "descricao": "Faz X", "quando_usar": "quando Y"}'
+
+# Etapa 3: Testa com prompts
+hatcli skill run skill_creator_test '{"nome_skill": "minha-skill", "prompts_de_teste": ["teste 1", "teste 2"]}'
+
+# Etapa 4: Avaliação quantitativa
+hatcli skill run skill_creator_evaluate '{"nome_skill": "minha-skill", "casos_teste": [{"entrada": "X", "esperado": "Y"}]}'
+
+# Etapa 5: Melhora baseado em feedback
+hatcli skill run skill_creator_improve '{"nome_skill": "minha-skill", "feedback": "precisa de Z", "nova_funcao": "def minha_skill(args): ..."}'
+```
+
+---
+
 ## 📄 Licença
 
 MIT
