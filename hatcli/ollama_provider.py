@@ -1,4 +1,4 @@
-"""Provedor local via Ollama."""
+"""Provedor Ollama compatível com api.hatkg.com e Ollama local."""
 
 from __future__ import annotations
 
@@ -13,7 +13,14 @@ class OllamaProvider(BaseProvider):
         super().__init__(config)
         self.base_url = config.ollama_base_url.rstrip("/")
         self.model = config.ollama_model
+        self.api_key = config.hatcli_api_key
         self._tool_counter = 0
+
+    def _headers(self) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
     def _next_tool_id(self) -> str:
         self._tool_counter += 1
@@ -50,7 +57,11 @@ class OllamaProvider(BaseProvider):
             ]
 
         with httpx.Client(timeout=180.0) as client:
-            resp = client.post(f"{self.base_url}/api/chat", json=payload)
+            resp = client.post(
+                f"{self.base_url}/api/chat",
+                headers=self._headers(),
+                json=payload,
+            )
             resp.raise_for_status()
             data = resp.json()
 

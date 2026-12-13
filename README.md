@@ -57,7 +57,35 @@ pip install -e .
 cp .env.example .env
 ```
 
-Edite o `.env` com suas chaves de API ou use um modelo local via Ollama.
+### Configuração recomendada (api.hatkg.com)
+
+O provedor padrão está configurado para usar a API da `api.hatkg.com`:
+
+```ini
+# .env
+DEFAULT_PROVIDER=ollama
+DEFAULT_MODEL=llama3.2:1b
+OLLAMA_BASE_URL=https://api.hatkg.com
+OLLAMA_MODEL=llama3.2:1b
+HATCLI_API_KEY=sua-chave-aqui
+MAX_TOKENS=4096
+TEMPERATURE=0.7
+```
+
+Para modelos mais capazes (35B com raciocínio, vision e tools):
+
+```ini
+DEFAULT_MODEL=qwen4:35b-a3b
+OLLAMA_MODEL=qwen4:35b-a3b
+```
+
+Modelos disponíveis na hatkg.com:
+- `llama3.2:1b` — rápido, texto e ferramentas
+- `qwen4:35b-a3b` — 35B, texto, ferramentas, imagens e raciocínio (thinking)
+- `qwen4:35b-a3b-maxctx` — contexto estendido (1M tokens)
+- `qwen4:35b-a3b-maxctx-omb-64k` — versão otimizada
+
+Para usar provedores alternativos, defina `DEFAULT_PROVIDER=openai` ou `anthropic` com suas respectivas chaves.
 
 ---
 
