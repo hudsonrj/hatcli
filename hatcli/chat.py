@@ -22,6 +22,7 @@ from .security import security_policy
 from .context import inject_context
 from .skills import builtin as _builtin_skills  # noqa: F401  registra skills built-in
 from .skills import git_skills as _git_skills  # noqa: F401  registra skills de Git
+from .skills import pdi_energia_skills as _pdi_energia_skills  # noqa: F401  registra skills PDI Energia
 from .skills.registry import skill_registry
 from .agents import builtin as _builtin_agents  # noqa: F401  registra agentes built-in
 from .agents.registry import agent_registry
