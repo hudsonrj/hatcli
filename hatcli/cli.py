@@ -21,15 +21,30 @@ from .skills import skill_registry
 from .agents import agent_registry
 from .plugins import load_skills_from_folder, load_agents_from_folder
 from .session import list_sessions, SESSIONS_DIR
+from .models.registry import model_registry
+from .models.builder import ModelBuilder, list_available_base_models
+from .models.rag import get_rag
 
 # garante que built-ins estejam registrados
 from .skills import builtin as _skills_builtin  # noqa: F401
 from .agents import builtin as _agents_builtin  # noqa: F401
 
+def _default_callback(ctx: typer.Context) -> None:
+    """Callback executado quando nenhum comando é fornecido: abre a TUI por padrão."""
+    if ctx.invoked_subcommand is None:
+        from .tui.app import HatTUIApp
+
+        hat_tui = HatTUIApp()
+        hat_tui.run()
+        raise typer.Exit()
+
+
 app = typer.Typer(
     name="hatcli",
     help="hatcli - sua própria ferramenta de programação com suporte a skills e agentes.",
     rich_markup_mode="rich",
+    invoke_without_command=True,
+    callback=_default_callback,
 )
 console = Console()
 
@@ -60,6 +75,7 @@ def ask(
 @app.command()
 def chat(
     sessao: Optional[str] = typer.Option(None, "--sessao", "-s", help="Nome da sessão para carregar/criar"),
+    modelo: Optional[str] = typer.Option(None, "--model", "-m", help="Nome do modelo customizado para usar"),
 ) -> None:
     """Modo interativo de conversa com a hatcli."""
     problemas = CONFIG.validate()
@@ -67,7 +83,7 @@ def chat(
         console.print("[bold yellow]Aviso:[/bold yellow] configure pelo menos um provedor LLM (.env).")
         for p in problemas:
             console.print(f"  - {p}")
-    _chat(session_name=sessao).interactive()
+    _chat(session_name=sessao, custom_model_name=modelo).interactive()
 
 
 # ------------------------------------------------------------------ #
@@ -163,6 +179,198 @@ def session_delete(
 
 
 app.add_typer(session_app)
+
+
+# ------------------------------------------------------------------ #
+# Model group - Modelos Customizados
+# ------------------------------------------------------------------ #
+model_app = typer.Typer(name="model", help="Gerenciar modelos customizados especializados.")
+
+
+@model_app.command("list")
+def model_list() -> None:
+    """Lista todos os modelos customizados."""
+    modelos = model_registry.list()
+    if not modelos:
+        console.print("[dim]Nenhum modelo customizado encontrado.[/dim]")
+        console.print("Use 'hatcli model create' para criar um.")
+        return
+    tabela = Table(title="Modelos Customizados")
+    tabela.add_column("Nome", style="cyan")
+    tabela.add_column("Modelo Base", style="white")
+    tabela.add_column("Descrição", style="white")
+    tabela.add_column("Skills", style="green")
+    tabela.add_column("RAG", style="yellow")
+    for m in modelos:
+        skills = ", ".join(m.config.enabled_skills[:3])
+        if len(m.config.enabled_skills) > 3:
+            skills += "..."
+        # Verifica se existe índice RAG salvo em disco
+        rag_path = Path("models_custom/rag") / f"{m.name}.json"
+        rag = "✓" if rag_path.exists() else "–"
+        tabela.add_row(m.name, m.config.base_model, m.description, skills, rag)
+    console.print(tabela)
+
+
+@model_app.command("create")
+def model_create(
+    nome: str = typer.Argument(..., help="Nome do modelo customizado"),
+    descricao: str = typer.Argument("", help="Descrição do modelo"),
+    base: str = typer.Option("llama3.2:1b", "--base", "-b", help="Modelo base"),
+) -> None:
+    """Cria um novo modelo customizado (modo interativo)."""
+    if model_registry.exists(nome):
+        console.print(f"[bold red]ERRO:[/bold red] O modelo '{nome}' já existe.")
+        raise typer.Exit(1)
+
+    if not descricao:
+        descricao = Prompt.ask("Descrição do modelo")
+
+    console.print(f"\n[bold]Criando modelo '{nome}'[/bold]")
+    console.print(f"Modelo base: {base}")
+
+    # Pergunta sobre system prompt
+    usar_padrao = Confirm.ask("Usar system prompt padrão para este modelo?", default=True)
+    if usar_padrao:
+        system_prompt = f"""Você é um especialista em {descricao}. 
+Responda sempre em português do Brasil, seja direto, prático e utilize as skills disponíveis quando necessário."""
+    else:
+        system_prompt = Prompt.ask("System prompt personalizado")
+
+    builder = ModelBuilder()
+    builder.set_basic_info(nome, descricao, base)
+    builder.set_system_prompt(system_prompt)
+
+    # Adicionar regras
+    adicionar_regras = Confirm.ask("Adicionar regras de comportamento?", default=False)
+    if adicionar_regras:
+        while True:
+            regra = Prompt.ask("Regra (deixe vazio para finalizar)", default="")
+            if not regra:
+                break
+            builder.add_rule(regra)
+
+    # Adicionar skills
+    adicionar_skills = Confirm.ask("Adicionar skills específicas?", default=False)
+    if adicionar_skills:
+        console.print("Skills disponíveis: " + ", ".join(s.name for s in skill_registry.list()))
+        while True:
+            skill = Prompt.ask("Nome da skill (deixe vazio para finalizar)", default="")
+            if not skill:
+                break
+            builder.add_skill(skill)
+
+    # Adicionar arquivos de contexto
+    adicionar_contexto = Confirm.ask("Adicionar arquivos de contexto?", default=False)
+    if adicionar_contexto:
+        while True:
+            caminho = Prompt.ask("Caminho do arquivo (deixe vazio para finalizar)", default="")
+            if not caminho:
+                break
+            builder.add_context_file(caminho)
+        builder.load_context_files()
+
+    builder.build()
+    console.print(f"\n[green]✓ Modelo '{nome}' criado com sucesso![/green]")
+    console.print(f"Use 'hatcli chat --model {nome}' para conversar com este modelo especializado.")
+
+
+@model_app.command("use")
+def model_use(
+    nome: str = typer.Argument(..., help="Nome do modelo customizado"),
+    mensagem: str = typer.Argument("", help="Mensagem para enviar ao modelo"),
+) -> None:
+    """Usa um modelo customizado para responder uma mensagem."""
+    modelo = model_registry.get(nome)
+    if not modelo:
+        console.print(f"[bold red]ERRO:[/bold red] Modelo '{nome}' não encontrado.")
+        console.print("Use 'hatcli model list' para ver os disponíveis.")
+        raise typer.Exit(1)
+
+    # Carrega RAG do disco se existir
+    from .models.rag import LightRAG, set_rag
+    rag_path = Path("models_custom/rag") / f"{nome}.json"
+    if rag_path.exists():
+        rag = LightRAG.load(str(rag_path))
+        set_rag(nome, rag)
+
+    chat = HatChat(custom_model_name=nome)
+    if mensagem:
+        resposta = chat.ask(mensagem)
+        console.print(Panel(Markdown(resposta), title=f"modelo: {nome}", border_style="cyan"))
+    else:
+        console.print(f"Modelo '{nome}' carregado. Use 'hatcli chat --model {nome}' para conversar interativamente.")
+
+
+@model_app.command("delete")
+def model_delete(
+    nome: str = typer.Argument(..., help="Nome do modelo para deletar"),
+) -> None:
+    """Deleta um modelo customizado."""
+    if model_registry.delete(nome):
+        console.print(f"[green]Modelo '{nome}' deletado.[/green]")
+    else:
+        console.print(f"[yellow]Modelo '{nome}' não encontrado.[/yellow]")
+
+
+@model_app.command("export")
+def model_export(
+    nome: str = typer.Argument(..., help="Nome do modelo"),
+    destino: str = typer.Argument(..., help="Caminho do arquivo de exportação"),
+) -> None:
+    """Exporta um modelo customizado para um arquivo JSON."""
+    modelo = model_registry.get(nome)
+    if not modelo:
+        console.print(f"[bold red]ERRO:[/bold red] Modelo '{nome}' não encontrado.")
+        raise typer.Exit(1)
+    modelo.config.save_to_file(Path(destino))
+    console.print(f"[green]Modelo '{nome}' exportado para '{destino}'[/green]")
+
+
+@model_app.command("import")
+def model_import(
+    origem: str = typer.Argument(..., help="Caminho do arquivo JSON do modelo"),
+) -> None:
+    """Importa um modelo customizado de um arquivo JSON."""
+    from .models.builder import ModelBuilder
+    try:
+        config = ModelBuilder.import_from(origem)
+        console.print(f"[green]Modelo '{config.name}' importado com sucesso![/green]")
+    except Exception as exc:
+        console.print(f"[bold red]ERRO:[/bold red] Falha ao importar: {exc}")
+        raise typer.Exit(1)
+
+
+@model_app.command("rag-add")
+def model_rag_add(
+    nome: str = typer.Argument(..., help="Nome do modelo customizado"),
+    caminho: str = typer.Argument(..., help="Caminho do arquivo ou diretório para indexar"),
+) -> None:
+    """Adiciona documentos ao índice RAG de um modelo customizado."""
+    from .models.rag import LightRAG, set_rag
+    modelo = model_registry.get(nome)
+    if not modelo:
+        console.print(f"[bold red]ERRO:[/bold red] Modelo '{nome}' não encontrado.")
+        raise typer.Exit(1)
+
+    rag = get_rag(nome) or LightRAG(name=nome)
+    p = Path(caminho)
+    if p.is_file():
+        total = rag.add_file(caminho)
+    elif p.is_dir():
+        total = rag.add_directory(caminho)
+    else:
+        console.print(f"[bold red]ERRO:[/bold red] Caminho não encontrado: {caminho}")
+        raise typer.Exit(1)
+
+    # Salva RAG em disco para persistir entre processos
+    rag_path = Path("models_custom/rag") / f"{nome}.json"
+    rag.save(str(rag_path))
+    set_rag(nome, rag)
+    console.print(f"[green]✓ {total} chunk(s) adicionado(s) ao RAG do modelo '{nome}' (salvo em disco).[/green]")
+
+
+app.add_typer(model_app)
 
 
 # ------------------------------------------------------------------ #
@@ -394,6 +602,15 @@ def test_hello():
     console.print("  cp .env.example .env")
     console.print("  pip install -e .")
     console.print("  hatcli chat")
+
+
+@app.command()
+def tui() -> None:
+    """Inicia a interface visual (TUI) profissional da hatcli."""
+    from .tui.app import HatTUIApp
+
+    app_tui = HatTUIApp()
+    app_tui.run()
 
 
 @app.command()

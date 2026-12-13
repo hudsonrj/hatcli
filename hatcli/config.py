@@ -16,13 +16,14 @@ except Exception:  # pragma: no cover - dotenv opcional
 
 @dataclass
 class HatConfig:
-    provider: str = os.getenv("DEFAULT_PROVIDER", "openai")
-    model: str = os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+    provider: str = os.getenv("DEFAULT_PROVIDER", "ollama")
+    model: str = os.getenv("DEFAULT_MODEL", "llama3.2:1b")
     openai_api_key: Optional[str] = os.getenv("OPENAI_API_KEY")
     anthropic_api_key: Optional[str] = os.getenv("ANTHROPIC_API_KEY")
     google_api_key: Optional[str] = os.getenv("GOOGLE_API_KEY")
-    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3.1")
+    hatcli_api_key: Optional[str] = os.getenv("HATCLI_API_KEY") or os.getenv("OLLAMA_KEY")
+    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "https://api.hatkg.com")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
     max_tokens: int = int(os.getenv("MAX_TOKENS", "4096"))
     temperature: float = float(os.getenv("TEMPERATURE", "0.7"))
     system_prompt: Optional[str] = os.getenv("HATCLI_SYSTEM_PROMPT")
@@ -36,6 +37,8 @@ class HatConfig:
             problems.append("ANTHROPIC_API_KEY não configurada")
         if self.provider == "google" and not self.google_api_key:
             problems.append("GOOGLE_API_KEY não configurada")
+        if self.provider == "ollama" and not self.hatcli_api_key:
+            problems.append("HATCLI_API_KEY (ou OLLAMA_KEY) não configurada")
         return problems
 
 
