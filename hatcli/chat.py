@@ -22,10 +22,15 @@ from .security import security_policy
 from .context import inject_context
 from .skills import builtin as _builtin_skills  # noqa: F401  registra skills built-in
 from .skills import git_skills as _git_skills  # noqa: F401  registra skills de Git
+from .skills import fundskills as _fundskills  # noqa: F401  registra FundSkills
+from .skills import superpowers as _superpowers  # noqa: F401  registra Superpowers
+from .skills import skill_creator as _skill_creator  # noqa: F401  registra Skill Creator
 from .skills.registry import skill_registry
 from .agents import builtin as _builtin_agents  # noqa: F401  registra agentes built-in
 from .agents.registry import agent_registry
 from .session import list_sessions, save_session, load_session, delete_session, SESSIONS_DIR
+from .models.registry import model_registry
+from .models.rag import get_rag
 
 console = Console()
 
@@ -36,8 +41,20 @@ class HatChat:
         provider=None,
         system_prompt: Optional[str] = None,
         session_name: Optional[str] = None,
+        custom_model_name: Optional[str] = None,
     ) -> None:
         self.provider = provider or get_provider(CONFIG)
+        self.custom_model_name = custom_model_name
+        self.custom_model = None
+        self.rag = None
+
+        # Se um modelo customizado foi especificado, carrega suas configurações
+        if custom_model_name:
+            self.custom_model = model_registry.get(custom_model_name)
+            if self.custom_model:
+                system_prompt = self.custom_model.build_system_prompt()
+                self.rag = get_rag(custom_model_name)
+
         self.system_prompt = system_prompt or CONFIG.system_prompt or (
             "Você é a hatcli, uma ferramenta de programação útil, direta e em português. "
             "Use as ferramentas disponíveis quando precisar executar comandos, ler/escrever "
@@ -56,6 +73,66 @@ class HatChat:
     def save(self) -> None:
         if self.session_name:
             save_session(self.session_name, self.messages)
+
+    # ------------------------------------------------------------------ #
+    def _build_tools(self) -> list[LLMTool]:
+        """Junta tools nativas + skills expostas como tools.
+
+        Se um modelo customizado estiver ativo, apenas suas skills habilitadas
+        são expostas.
+        """
+        all_defs = list(TOOL_DEFS)
+
+        if self.custom_model and self.custom_model.config.enabled_skills:
+            # Filtra apenas as skills permitidas pelo modelo customizado
+            skill_names = set(self.custom_model.config.enabled_skills)
+            for skill in skill_registry.list():
+                if f"skill_{skill.name}" in {f"skill_{s}" for s in skill_names}:
+                    all_defs.append({
+                        "name": f"skill_{skill.name}",
+                        "description": skill.description,
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "args": {"type": "string", "description": "Argumentos texto para a skill"},
+                            },
+                            "required": ["args"],
+                        },
+                    })
+        else:
+            all_defs.extend(skill_registry.to_tool_defs())
+
+        return self.provider.build_tools(all_defs)
+
+    def _get_rag_context(self, user_text: str) -> str:
+        """Retorna o contexto RAG relevante para a consulta do usuário."""
+        if self.rag:
+            return self.rag.get_context(user_text, top_k=5, max_chars=3000)
+        return ""
+
+    def ask(self, user_text: str) -> str:
+        """Envia uma mensagem única e retorna a resposta (com execução de tools)."""
+        # Processa contexto @arquivo
+        processed_text, refs = inject_context(user_text)
+        for ref in refs:
+            if ref.error:
+                console.print(f"[yellow]Aviso:[/yellow] {ref.error}")
+
+        # Busca contexto RAG se houver
+        rag_context = self._get_rag_context(user_text)
+        if rag_context:
+            processed_text = (
+                f"{processed_text}\n\n--- CONTEXTO RAG (informações relevantes encontradas) ---\n"
+                f"{rag_context}\n--- FIM DO CONTEXTO RAG ---"
+            )
+
+        self.messages.append(LLMMessage(role="user", content=processed_text))
+        tools = self._build_tools()
+        response = self.provider.chat(self.messages, tools=tools)
+        final = self._run_tool_loop(response)
+        self.messages.append(LLMMessage(role="assistant", content=final))
+        self.save()
+        return final
 
     # ------------------------------------------------------------------ #
     def _build_tools(self) -> list[LLMTool]:
