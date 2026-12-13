@@ -25,6 +25,7 @@ from .skills import git_skills as _git_skills  # noqa: F401  registra skills de 
 from .skills import fundskills as _fundskills  # noqa: F401  registra FundSkills
 from .skills import superpowers as _superpowers  # noqa: F401  registra Superpowers
 from .skills import skill_creator as _skill_creator  # noqa: F401  registra Skill Creator
+from .skills import pdi_energia_skills as _pdi_energia_skills  # noqa: F401  registra skills PDI Energia
 from .skills.registry import skill_registry
 from .agents import builtin as _builtin_agents  # noqa: F401  registra agentes built-in
 from .agents.registry import agent_registry
