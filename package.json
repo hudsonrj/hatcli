@@ -1,6 +1,6 @@
 {
   "name": "@hudson.hatkg/hatcli",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "Assistente de programação no terminal, com skills, agentes e especialistas",
   "bin": { "hatcli": "bin/hatcli.js" },
   "files": [

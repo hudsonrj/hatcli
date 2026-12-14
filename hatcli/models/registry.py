@@ -35,6 +35,10 @@ class ModelRegistry:
                     print(f"[hatcli] Aviso: modelo ignorado '{file.name}': {exc}")
                     continue
                 found[config.name] = CustomModel(config)
+        from .. import org  # especialistas da empresa (empresa › área › assunto)
+
+        for config in org.models():
+            found.setdefault(config.name, CustomModel(config))
         return found
 
     def register(self, config: ModelConfig) -> None:
@@ -43,13 +47,24 @@ class ModelRegistry:
         config.save_to_file(paths.models_dir() / f"{config.name}.json")
 
     def get(self, name: str) -> Optional[CustomModel]:
-        return self._load().get(name)
+        found = self._load()
+        if name in found:
+            return found[name]
+        from .. import org
+
+        alias = org.resolve(name)  # "financeiro/conciliacao" ou só "conciliacao"
+        return found.get(alias) if alias else None
 
     def list(self) -> List[CustomModel]:
         return list(self._load().values())
 
     def exists(self, name: str) -> bool:
-        return name in self._load()
+        return self.get(name) is not None
+
+    def is_org(self, name: str) -> bool:
+        from .. import org
+
+        return any(c.name == name for c in org.models())
 
     def is_bundled(self, name: str) -> bool:
         return not (paths.models_dir() / f"{name}.json").exists() and (
@@ -57,7 +72,7 @@ class ModelRegistry:
         ).exists()
 
     def delete(self, name: str) -> bool:
-        """Apaga apenas modelos do usuário."""
+        """Apaga apenas modelos do usuário (os da organização são arquivos da pasta da empresa)."""
         file = paths.models_dir() / f"{check_name(name)}.json"
         if not file.exists():
             return False

@@ -14,7 +14,8 @@ from .. import paths
 
 TEXT_SUFFIXES = {
     ".md", ".txt", ".rst", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".toml",
-    ".html", ".css", ".csv", ".sql", ".sh", ".java", ".go", ".rs", ".c", ".h", ".pdf",
+    ".html", ".htm", ".css", ".csv", ".sql", ".sh", ".java", ".go", ".rs", ".c", ".h", ".pdf",
+    ".docx", ".pptx", ".xlsx", ".eml", ".log", ".ini", ".xml",
 }
 STOPWORDS = set(
     "que para com uma dos das por como mais mas foi ser sao esta este essa esse isso nos nas aos "
@@ -31,12 +32,87 @@ class DocumentChunk:
     metadata: dict = field(default_factory=dict)
 
 
+def _xml_text(raw: bytes, tags: tuple[str, ...]) -> str:
+    """Texto dos elementos <w:t>/<a:t>/<t>… de um XML do Office, um parágrafo por linha."""
+    import xml.etree.ElementTree as ET
+
+    out: list[str] = []
+    for el in ET.fromstring(raw).iter():
+        name = el.tag.rsplit("}", 1)[-1]
+        if name in tags and el.text:
+            out.append(el.text)
+        elif name in ("p", "br", "tr", "row") and out and out[-1] != "\n":
+            out.append("\n")
+    return "".join(out)
+
+
+def _office_text(path: Path) -> str:
+    """docx, pptx e xlsx são zips de XML: lê o texto sem depender de bibliotecas extras."""
+    import re as _re
+    import zipfile
+
+    suffix = path.suffix.lower()
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        if suffix == ".docx":
+            return _xml_text(z.read("word/document.xml"), ("t",))
+        if suffix == ".pptx":
+            slides = sorted((n for n in names if _re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                            key=lambda n: int(_re.findall(r"\d+", n)[0]))
+            return "\n\n".join(f"[Slide {i}]\n" + _xml_text(z.read(n), ("t",)) for i, n in enumerate(slides, 1))
+        if suffix == ".xlsx":
+            import xml.etree.ElementTree as ET
+
+            def text_of(node) -> str:
+                return "".join(t.text or "" for t in node.iter() if t.tag.rsplit("}", 1)[-1] == "t")
+
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in names:
+                shared = [text_of(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))]
+            sheets = sorted(n for n in names if _re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
+            parts = []
+            for n in sheets:
+                rows = []
+                for row in ET.fromstring(z.read(n)).iter():
+                    if row.tag.rsplit("}", 1)[-1] != "row":
+                        continue
+                    cells = []
+                    for c in row:
+                        value = next((v.text for v in c if v.tag.rsplit("}", 1)[-1] == "v"), None) or ""
+                        if c.get("t") == "s" and value.isdigit() and int(value) < len(shared):
+                            value = shared[int(value)]
+                        elif c.get("t") == "inlineStr":
+                            value = text_of(c)
+                        cells.append(value)
+                    rows.append(" | ".join(cells))
+                parts.append(f"[Planilha {Path(n).stem}]\n" + "\n".join(rows))
+            return "\n\n".join(parts)
+    raise ValueError(f"formato do Office não suportado: {path.name}")
+
+
 def extract_text(path: Path) -> str:
     data = path.read_bytes()
     if data[:5] == b"%PDF-":
         from pypdf import PdfReader
 
         return "\n".join(page.extract_text() or "" for page in PdfReader(path).pages)
+    if data[:2] == b"PK" and path.suffix.lower() in (".docx", ".pptx", ".xlsx"):
+        return _office_text(path)
+    if path.suffix.lower() == ".eml":
+        from email import policy
+        from email.parser import BytesParser
+
+        message = BytesParser(policy=policy.default).parsebytes(data)
+        body = message.get_body(preferencelist=("plain", "html"))
+        head = f"De: {message['from']}\nPara: {message['to']}\nAssunto: {message['subject']}\nData: {message['date']}\n\n"
+        return head + (body.get_content() if body else "")
+    if path.suffix.lower() in (".html", ".htm"):
+        import html as _html
+        import re as _re
+
+        text = data.decode("utf-8", errors="ignore")
+        text = _re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
+        return _html.unescape(_re.sub(r"(?s)<[^>]+>", " ", text))
     if b"\x00" in data[:4096]:
         raise ValueError(f"arquivo binário não suportado: {path.name}")
     return data.decode("utf-8", errors="ignore")
@@ -66,16 +142,57 @@ class LightRAG:
                 break
         return out
 
-    def add_document(self, content: str, source: str, doc_id: Optional[str] = None) -> int:
+    def add_document(self, content: str, source: str, doc_id: Optional[str] = None,
+                     metadata: Optional[dict] = None, rebuild: bool = True) -> int:
         """Indexa um documento (substitui versão anterior da mesma fonte)."""
         doc_id = doc_id or re.sub(r"\W+", "_", source)
         self.chunks = [c for c in self.chunks if c.source != source]
         parts = self._split(content)
         self.chunks += [
-            DocumentChunk(f"{doc_id}_chunk_{i}", text, source, i) for i, text in enumerate(parts)
+            DocumentChunk(f"{doc_id}_chunk_{i}", text, source, i, dict(metadata or {}))
+            for i, text in enumerate(parts)
         ]
-        self._rebuild_index()
+        if rebuild:
+            self._rebuild_index()
         return len(parts)
+
+    def sync_folders(self, roots: List[Path]) -> dict[str, int]:
+        """Deixa o índice igual às pastas: indexa o que é novo ou mudou e esquece o que sumiu.
+
+        Compara tamanho e data de cada arquivo, então rodar de novo sem mudanças não lê nada.
+        """
+        seen: dict[str, str] = {}
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for file in sorted(base.rglob("*")):
+                rel = file.relative_to(base).parts
+                if not file.is_file() or any(p.startswith(".") or p == "node_modules" for p in rel):
+                    continue
+                if file.suffix.lower() in TEXT_SUFFIXES:
+                    stat = file.stat()
+                    seen[str(file)] = f"{stat.st_mtime_ns}:{stat.st_size}"
+        known = {c.source: c.metadata.get("sig") for c in self.chunks}
+        report = {"novos": 0, "alterados": 0, "removidos": 0, "ignorados": 0, "trechos": 0}
+        stale = [src for src in known if src not in seen]
+        if stale:
+            self.chunks = [c for c in self.chunks if c.source in seen]
+            report["removidos"] = len(stale)
+        for source, sig in seen.items():
+            if known.get(source) == sig:
+                continue
+            try:
+                text = extract_text(Path(source))
+            except Exception as exc:
+                print(f"[hatcli] Aviso: '{source}' não indexado: {exc}")
+                report["ignorados"] += 1
+                continue
+            report["alterados" if source in known else "novos"] += 1
+            report["trechos"] += self.add_document(text, source, doc_id=Path(source).stem,
+                                                   metadata={"sig": sig}, rebuild=False)
+        if stale or report["novos"] or report["alterados"]:
+            self._rebuild_index()
+        return report
 
     def add_file(self, path: str) -> int:
         p = Path(path)
@@ -185,6 +302,11 @@ def get_rag(model_name: str) -> Optional[LightRAG]:
     """Índice em memória, do usuário ou embutido no pacote."""
     if model_name in _rag_instances:
         return _rag_instances[model_name]
+    from .. import org  # especialista da empresa: índice composto das camadas
+
+    if "." in model_name and org.exists() and (layered := org.rag_for(model_name)):
+        _rag_instances[model_name] = layered  # type: ignore[assignment]
+        return layered  # type: ignore[return-value]
     for file in (rag_path(model_name), paths.BUNDLED_MODELS / "rag" / f"{model_name}.json"):
         if file.is_file():
             _rag_instances[model_name] = LightRAG.load(file)

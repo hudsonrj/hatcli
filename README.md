@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 
 Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
 
-Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.5 sh`.
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.4.0 sh`.
 
 **Alternativas**
 
@@ -180,6 +180,33 @@ A barra de status mostra os tokens gastos e a economia estimada (`graft −15,5k
 | `HATCLI_THEME=light` | tema claro |
 
 Modelos pequenos como `llama3.2:1b` são rápidos, mas erram ao usar ferramentas. Para programar, prefira um modelo maior, como `qwen4:35b-a3b`.
+
+## Especialistas da empresa (empresa › área › assunto)
+
+Para uma empresa criar os próprios especialistas sem programar. Tudo é uma pasta de arquivos YAML, que dá para versionar no git
+e dividir com o time. Cada camada **herda a de cima**: `acme.financeiro.conciliacao` junta o jeito da empresa, as regras do
+financeiro e o conhecimento do assunto, e busca nos documentos das três (a camada mais específica primeiro).
+
+```bash
+hatcli org init "Acme Ltda" -d "Indústria de embalagens" --base qwen3.5:9b
+hatcli org templates                                   # áreas prontas: financeiro, juridico, rh, ti, vendas, suporte…
+hatcli org area add financeiro                         # parte do modelo pronto "financeiro"
+hatcli org topic add financeiro conciliacao --docs ./docs/conciliacao --rascunho
+hatcli org list                                        # a árvore
+hatcli chat -e financeiro/conciliacao                  # ou só: -e conciliacao
+```
+
+- **`--rascunho` (ou `hatcli org draft <nome>`)**: o modelo lê os documentos e propõe descrição, instruções, regras, glossário,
+  palavras-chave e **perguntas de teste**. Só preenche o que está vazio, nunca apaga o que a equipe escreveu. É uma proposta: revise.
+- **Documentos**: `--docs` aponta para pastas onde elas estão (sem copiar) ou, com `--copiar`, leva para dentro da organização.
+  Lê texto, Markdown, PDF, **Word, PowerPoint, Excel**, HTML, e-mail (`.eml`), CSV e outros. `hatcli org index` lê só o que é novo ou
+  mudou e esquece o que foi apagado.
+- **Testes**: `hatcli org test <nome>` roda as perguntas de `tests.yml` (`deve_conter`, `nao_deve_conter`) com o modelo;
+  `--recuperacao` confere só a busca nos documentos, rápido e sem modelo. Rode antes de liberar um especialista para a equipe.
+- **Onde fica**: `HATCLI_ORG`, ou `.hatcli-org/` na pasta do projeto (ou acima), ou `~/.hatcli/org`. Commite a pasta da empresa num
+  repositório e cada pessoa só aponta a hatcli para ela. Os índices ficam em `~/.hatcli/org-index`, fora do repositório.
+- `hatcli org show <nome>` mostra o especialista já montado (prompt, regras, pastas); aparece também em `/expert` e `hatcli model list`.
+- Respostas citam a fonte (`[arquivo]`), e o assistente é instruído a dizer "não encontrei" em vez de inventar.
 
 ## Especialistas
 

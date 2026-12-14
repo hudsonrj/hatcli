@@ -226,6 +226,12 @@ app.add_typer(skill_app, name="skill")
 app.add_typer(agent_app, name="agent")
 app.add_typer(session_app, name="session")
 app.add_typer(model_app, name="model")
+org_app = typer.Typer(help="Especialistas da empresa: por empresa, área e assunto.", no_args_is_help=True)
+org_area_app = typer.Typer(help="Áreas da empresa (financeiro, jurídico, RH…).", no_args_is_help=True)
+org_topic_app = typer.Typer(help="Assuntos dentro de uma área.", no_args_is_help=True)
+org_app.add_typer(org_area_app, name="area")
+org_app.add_typer(org_topic_app, name="topic")
+app.add_typer(org_app, name="org")
 
 
 @skill_app.command("list")
@@ -550,6 +556,211 @@ def model_rag_add(nome: str, caminho: str) -> None:
         _fail(str(exc))
     set_rag(nome, rag)
     console.print(f"[{ui.OK}]✓ {total} trecho(s) indexado(s)[/] ({len(rag.chunks)} no total)")
+
+
+
+# ------------------------------------------------------------ organização (empresa › área › assunto)
+def _org_or_fail(name: str):
+    from . import org
+
+    if not org.exists():
+        _fail('Ainda não há organização. Crie com: hatcli org init "Nome da empresa"')
+    resolved = org.resolve(name)
+    layer = org.find(resolved) if resolved else None
+    if not layer:
+        names = ", ".join(item.name for item in org.layers())
+        _fail(f"'{name}' não encontrado. Existem: {names}")
+    return layer
+
+
+def _org_report(name: str, report: dict, total: int) -> None:
+    parts = [f"{report[k]} {k}" for k in ("novos", "alterados", "removidos", "ignorados") if report.get(k)]
+    console.print(f"  {escape(name)}: " + (", ".join(parts) if parts else "em dia") + f" · {total} trechos")
+
+
+def _org_draft(layer, overwrite: bool = False) -> None:
+    from . import org
+    from .provider import LLMMessage
+
+    _require_config()
+    engine = Engine(autosave=False)
+
+    def ask(text: str) -> str:
+        return engine.provider.chat([LLMMessage("user", text)]).content
+
+    with console.status("Lendo os documentos e redigindo uma proposta…"):
+        try:
+            proposal = org.draft(layer, ask)
+        except (ValueError, ProviderError) as exc:
+            _fail(str(exc))
+    changed = org.apply_draft(layer, proposal, overwrite=overwrite)
+    console.print(f"[{ui.OK}]✓ Rascunho aplicado[/] ({', '.join(changed) or 'nada novo'}). "
+                  f"Revise em {escape(str(layer.folder))} antes de usar: é uma proposta, não uma verdade.")
+
+
+@org_app.command("init")
+def org_init(
+    nome: str = typer.Argument(..., help="Nome da empresa"),
+    descricao: str = typer.Option("", "--descricao", "-d", help="O que a empresa faz"),
+    base: str = typer.Option("", "--base", "-b", help="Modelo base de todos os especialistas"),
+) -> None:
+    """Cria a pasta da organização (a empresa é a camada de cima de todos os especialistas)."""
+    from . import org
+
+    try:
+        folder = org.init(nome, descricao, base)
+    except ValueError as exc:
+        _fail(str(exc))
+    console.print(f"[{ui.OK}]✓ Organização criada[/] em {escape(str(folder))}\n"
+                  f"  Próximo: hatcli org area add financeiro   (áreas prontas: hatcli org templates)")
+
+
+@org_app.command("templates")
+def org_templates_list() -> None:
+    """Lista os modelos de área prontos."""
+    from .org_templates import AREAS
+
+    _table("Modelos de área", ["Área", "Assuntos sugeridos", "Descrição"],
+           [(k, ", ".join(v["topics"]), v["description"]) for k, v in sorted(AREAS.items())])
+
+
+@org_area_app.command("add")
+def org_area_add(
+    nome: str,
+    descricao: str = typer.Argument("", help="O que a área faz (opcional se usar um modelo)"),
+    modelo: str = typer.Option("", "--modelo", "-m", help="Parte de um modelo pronto (hatcli org templates)"),
+    docs: list[str] = typer.Option([], "--docs", help="Pasta ou arquivo de documentos da área (repetível)"),
+    copiar: bool = typer.Option(False, "--copiar", help="Copia os documentos para a pasta da organização"),
+    rascunho: bool = typer.Option(False, "--rascunho", help="O modelo propõe instruções, regras e glossário a partir dos documentos"),
+) -> None:
+    """Cria uma área. Sem descrição, usa o modelo pronto de mesmo nome (financeiro, juridico, rh, ti…)."""
+    from . import org
+
+    try:
+        layer = org.add_area(nome, descricao, modelo, docs, copiar)
+    except ValueError as exc:
+        _fail(str(exc))
+    console.print(f"[{ui.OK}]✓ Área criada:[/] {layer.name}   (usar: hatcli chat -e {layer.name})")
+    if rascunho:
+        _org_draft(layer)
+
+
+@org_topic_app.command("add")
+def org_topic_add(
+    area: str,
+    nome: str,
+    descricao: str = typer.Argument("", help="Sobre o que é o assunto"),
+    docs: list[str] = typer.Option([], "--docs", help="Pasta ou arquivo de documentos do assunto (repetível)"),
+    copiar: bool = typer.Option(False, "--copiar", help="Copia os documentos para a pasta da organização"),
+    rascunho: bool = typer.Option(False, "--rascunho", help="O modelo propõe instruções, regras, glossário e testes a partir dos documentos"),
+) -> None:
+    """Cria um assunto dentro de uma área e já indexa os documentos."""
+    from . import org
+
+    try:
+        layer = org.add_topic(area, nome, descricao, docs, copiar)
+    except ValueError as exc:
+        _fail(str(exc))
+    for name, report, total in org.index(layer.name):
+        _org_report(name, report, total)
+    console.print(f"[{ui.OK}]✓ Assunto criado:[/] {layer.name}   (usar: hatcli chat -e {area}/{layer.title})")
+    if rascunho:
+        _org_draft(layer)
+
+
+@org_app.command("list")
+def org_list() -> None:
+    """Mostra a árvore: empresa › áreas › assuntos."""
+    from . import org
+
+    if not org.exists():
+        _fail('Ainda não há organização. Crie com: hatcli org init "Nome da empresa"')
+    rows = []
+    for item in org.layers():
+        depth = {"org": 0, "area": 1, "topic": 2}[item.kind]
+        rag = org.rag_for(item.name)
+        docs = len({c.source for c in rag.chunks}) if rag and item.kind == "org" else \
+            len({c.source for _, r in (rag.parts[:1] if rag else []) for c in r.chunks})
+        rows.append(("  " * depth + (item.title if item.kind != "org" else f"{item.title} (empresa)"), item.name,
+                     docs, str(item.data.get("description") or "")))
+    _table(f"Organização · {org.org_dir()}", ["Camada", "Especialista", "Docs próprios", "Descrição"], rows)
+
+
+@org_app.command("show")
+def org_show(nome: str) -> None:
+    """Mostra o especialista final (as camadas já juntas) e as pastas que ele consulta."""
+    from . import org
+
+    layer = _org_or_fail(nome)
+    config = org.compose(layer)
+    console.print(Panel(escape(config.system_prompt), title=layer.name, border_style=ui.ACCENT))
+    if config.rules:
+        console.print("[bold]Regras[/]\n" + "\n".join(f"  {i}. {escape(r)}" for i, r in enumerate(config.rules, 1)))
+    console.print(f"[bold]Modelo base:[/] {config.base_model or '(o atual)'}   [bold]Temperatura:[/] {config.temperature}")
+    for step in org.chain(layer):
+        roots = ", ".join(str(r) for r in step.roots() if r.is_dir()) or "(sem documentos)"
+        console.print(f"[bold]{escape(step.title)}[/]: {escape(roots)}")
+
+
+@org_app.command("index")
+def org_index(nome: str = typer.Argument("", help="Camada (vazio = todas)")) -> None:
+    """Atualiza o índice de busca: lê só o que é novo ou mudou e esquece o que sumiu."""
+    from . import org
+
+    if not org.exists():
+        _fail('Ainda não há organização. Crie com: hatcli org init "Nome da empresa"')
+    target = _org_or_fail(nome).name if nome else ""
+    with console.status("Indexando…"):
+        results = org.index(target)
+    for name, report, total in results:
+        _org_report(name, report, total)
+
+
+@org_app.command("draft")
+def org_draft_command(
+    nome: str,
+    sobrescrever: bool = typer.Option(False, "--sobrescrever", help="Troca também o que você já escreveu"),
+) -> None:
+    """O modelo lê os documentos da camada e propõe descrição, instruções, regras, glossário e testes."""
+    _org_draft(_org_or_fail(nome), sobrescrever)
+
+
+@org_app.command("test")
+def org_test(
+    nome: str,
+    recuperacao: bool = typer.Option(False, "--recuperacao", help="Só confere a busca nos documentos (rápido, sem modelo)"),
+) -> None:
+    """Roda as perguntas de tests.yml e mostra quais o especialista acerta."""
+    from . import org
+
+    layer = _org_or_fail(nome)
+    if not org.load_tests(layer):
+        _fail(f"Sem testes em {layer.folder / 'tests.yml'}. Gere uma proposta com: hatcli org draft {nome}")
+    answer = None
+    if not recuperacao:
+        _require_config()
+
+        def answer(question: str) -> str:
+            engine = Engine(permissions=Permissions("plan"), custom_model=layer.name, autosave=False)
+            return engine.ask(question)
+
+    results = org.run_tests(layer, answer)
+    for r in results:
+        mark = f"[{ui.OK}]✓[/]" if r["ok"] else f"[{ui.ERR}]✗[/]"
+        extra = "" if r["ok"] else escape(f"  faltou: {r['faltou']}  proibido: {r['proibido']}")
+        console.print(f"{mark} {escape(r['pergunta'])}{extra}")
+    passed = sum(r["ok"] for r in results)
+    console.print(f"\n{passed}/{len(results)} certas" + ("" if recuperacao else " (com o modelo)"))
+    if passed < len(results):
+        raise typer.Exit(1)
+
+
+@org_app.command("path")
+def org_path() -> None:
+    """Mostra onde está a pasta da organização (HATCLI_ORG, .hatcli-org do projeto ou ~/.hatcli/org)."""
+    from . import org
+
+    console.print(f"{org.org_dir()}  ({'existe' if org.exists() else 'ainda não criada'})")
 
 
 # ------------------------------------------------------------ configuração
