@@ -21,6 +21,13 @@ def _clip(text: str) -> str:
     return f"{text[:half]}\n\n[... {len(text) - MAX_OUTPUT} caracteres omitidos ...]\n\n{text[-half:]}"
 
 
+def _cmd_timeout() -> int:
+    try:
+        return max(10, int(os.getenv("HATCLI_CMD_TIMEOUT", "900")))
+    except ValueError:
+        return 900
+
+
 def run_shell(command: str, cwd: str | None = None) -> str:
     try:
         result = subprocess.run(
@@ -31,10 +38,10 @@ def run_shell(command: str, cwd: str | None = None) -> str:
             text=True,
             errors="replace",
             stdin=subprocess.DEVNULL,
-            timeout=120,
+            timeout=_cmd_timeout(),
         )
     except subprocess.TimeoutExpired:
-        return "ERRO: comando excedeu o tempo limite de 120s"
+        return f"ERRO: comando excedeu o tempo limite de {_cmd_timeout()}s (HATCLI_CMD_TIMEOUT aumenta)"
     except Exception as exc:
         return f"ERRO ao executar comando: {exc}"
     parts = []

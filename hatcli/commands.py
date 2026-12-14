@@ -26,6 +26,7 @@ MODE_INFO = {
 
 COMMANDS = {
     "/help": "mostra a ajuda",
+    "/copy": "copia a última resposta (/copy all: a conversa toda; atalho ctrl+y)",
     "/mode": "modo de execução: plan | ask | edits | auto",
     "/plan": "liga/desliga o modo plano (só lê e propõe)",
     "/auto": "liga/desliga a execução automática",

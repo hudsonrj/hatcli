@@ -59,7 +59,7 @@ class HatConfig:
     max_tokens: int = 4096
     temperature: float = 0.7
     num_ctx: int = 16384
-    timeout: float = 600.0
+    timeout: float = 1800.0
     system_prompt: Optional[str] = None
     theme: str = "hatcli"
 
@@ -83,7 +83,7 @@ class HatConfig:
             max_tokens=_number(v.get("MAX_TOKENS"), int, 4096),
             temperature=_number(v.get("TEMPERATURE"), float, 0.7),
             num_ctx=_number(v.get("HATCLI_NUM_CTX"), int, 16384),
-            timeout=_number(v.get("HATCLI_TIMEOUT"), float, 600.0),
+            timeout=_number(v.get("HATCLI_TIMEOUT"), float, 1800.0),
             system_prompt=v.get("HATCLI_SYSTEM_PROMPT"),
             theme=v.get("HATCLI_THEME", "hatcli"),
         )

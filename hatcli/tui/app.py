@@ -20,7 +20,7 @@ from textual.theme import Theme
 from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from .. import __version__, commands, plugins, ui
+from .. import __version__, clipboard, commands, plugins, ui
 from ..config import CONFIG, PROVIDERS
 from ..engine import Engine, Events
 from ..models.registry import model_registry
@@ -94,6 +94,7 @@ class HatTUIApp(App):
         Binding("ctrl+n", "command('/new')", "Nova conversa", show=False, priority=True),
         Binding("ctrl+t", "toggle_theme", "Tema", show=False, priority=True),
         Binding("shift+tab", "cycle_mode", "Modo", show=False, priority=True),
+        Binding("ctrl+y", "copy_last", "Copiar resposta", show=False, priority=True),
         Binding("f1", "command('/help')", "Ajuda", show=False),
     ]
 
@@ -288,6 +289,14 @@ class HatTUIApp(App):
         if self.busy:
             self.notify("Aguarde a resposta terminar.", severity="warning")
             return
+        if line.strip().split()[0] in ("/copy", "/copiar"):
+            if "all" in line or "tudo" in line:
+                text = "\n\n".join(f"{'Você' if m.role == 'user' else 'hatcli'}: {m.content}"
+                                   for m in self.engine.messages if m.role in ("user", "assistant") and m.content.strip())
+                self.copy_text(text, "Conversa")
+            else:
+                self.action_copy_last()
+            return
         out = commands.handle(self.engine, line)
         if out.kind == "quit":
             self.exit()
@@ -412,7 +421,7 @@ class HatTUIApp(App):
         prompt.replace(new, (row, col - len(old)), (row, col))
         # comandos sem argumento executam direto no enter
         if submit and new.strip() in ("/help", "/new", "/resume", "/sessions", "/model", "/expert", "/mode", "/plan",
-                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit"):
+                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit", "/copy"):
             self.post_message(Prompt.Submitted(new.strip()))
 
     def on_prompt_menu(self, event: Prompt.Menu) -> None:
@@ -490,12 +499,25 @@ class HatTUIApp(App):
             self.engine.cancel.set()
             self.activity = "interrompendo"
 
+    def copy_text(self, text: str, what: str = "Seleção") -> None:
+        if not text:
+            self.notify("Nada para copiar.", severity="warning")
+            return
+        self.copy_to_clipboard(text)  # OSC 52 (terminais que suportam)
+        ok = clipboard.copy(text)
+        self.notify(f"{what} copiada." if ok else f"{what} copiada (se o terminal permitir). {clipboard.hint()}".strip())
+
+    def action_copy_last(self) -> None:
+        last = next((m.content for m in reversed(self.engine.messages)
+                     if m.role == "assistant" and m.content.strip()), "")
+        self.copy_text(last, "Última resposta")
+
     def action_ctrl_c(self) -> None:
         prompt = self.query_one(Prompt)
         if self.busy:
             self.action_interrupt()
-        elif prompt.selected_text:
-            self.copy_to_clipboard(prompt.selected_text)
+        elif prompt.selected_text or self.screen.get_selected_text():
+            self.copy_text(prompt.selected_text or self.screen.get_selected_text() or "")
         elif prompt.text:
             prompt.text = ""
         elif time.monotonic() - self.last_ctrl_c < 2:

@@ -9,6 +9,8 @@ from textual import events
 from textual.message import Message
 from textual.widgets import Markdown, Static, TextArea
 
+from .. import clipboard
+
 from .. import ui
 
 HIDDEN = {".git", ".venv", "venv", "node_modules", "__pycache__", ".hatcli"}
@@ -135,6 +137,12 @@ class Prompt(TextArea):
             event.prevent_default()
             if self.text.strip():
                 self.post_message(self.Submitted(self.text.strip()))
+        elif key in ("ctrl+v", "shift+insert", "ctrl+shift+v"):
+            event.stop()
+            event.prevent_default()
+            text = clipboard.paste() or self.app.clipboard
+            if text:
+                self.insert(text)
         elif key in ("ctrl+j", "shift+enter", "alt+enter"):
             event.stop()
             event.prevent_default()

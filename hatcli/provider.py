@@ -85,7 +85,7 @@ class BaseProvider(ABC):
     # ---------------------------------------------------------------- HTTP
     @contextmanager
     def _stream(self, url: str, headers: dict, payload: dict) -> Iterator[Iterator[str]]:
-        timeout = httpx.Timeout(self.config.timeout, connect=15.0)
+        timeout = httpx.Timeout(self.config.timeout, connect=30.0)
         try:
             with httpx.Client(timeout=timeout) as client:
                 with client.stream("POST", url, headers=headers, json=payload) as resp:

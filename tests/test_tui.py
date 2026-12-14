@@ -138,3 +138,36 @@ async def test_plan_card_and_work_command():
         await pilot.pause(0.2)
         assert "compactado" in app.query(AssistantMessage).last().source
         assert len(app.engine.messages) == 3
+
+
+async def test_copy_last_answer_and_paste(monkeypatch, tmp_path):
+    from hatcli import clipboard
+
+    saved = {}
+    monkeypatch.setattr(clipboard, "copy", lambda text: saved.setdefault("t", text) or True)
+    monkeypatch.setattr(clipboard, "paste", lambda: "colado\ndo sistema")
+    app = HatTUIApp(provider=Fake("resposta **importante**"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press(*"oi", "enter")
+        await settle(app, pilot)
+        await submit(pilot, app, "/copy")
+        assert saved["t"] == "resposta **importante**"
+        prompt = app.query_one(Prompt)
+        prompt.set_text("")
+        prompt.focus()
+        await pilot.press("ctrl+v")
+        assert prompt.text == "colado\ndo sistema"
+
+
+def test_clipboard_roundtrip_with_fake_tools(monkeypatch, tmp_path):
+    from hatcli import clipboard
+
+    store = tmp_path / "board"
+    (tmp_path / "xclip").write_text(
+        f'#!/bin/sh\nif [ "$3" = "-o" ]; then cat {store}; else cat > {store}; fi\n')
+    (tmp_path / "xclip").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
+    monkeypatch.setattr(clipboard, "_COPY", [["xclip", "-selection", "clipboard"]])
+    monkeypatch.setattr(clipboard, "_PASTE", [["xclip", "-selection", "clipboard", "-o"]])
+    assert clipboard.copy("olá")
+    assert clipboard.paste() == "olá"

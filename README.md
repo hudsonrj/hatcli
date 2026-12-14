@@ -58,6 +58,9 @@ hatcli models                               # modelos do provedor
 | `/` | menu de comandos (`/help` mostra todos) |
 | `@arquivo` | anexa um arquivo, com autocompletar |
 | `enter` / `ctrl+j` | envia / quebra linha |
+| `ctrl+v` / `shift+insert` | cola da área de transferência do sistema |
+| `ctrl+y` / `/copy` | copia a última resposta (`/copy all`: a conversa toda) |
+| arrastar com o mouse + `ctrl+c` | copia o texto selecionado (no Linux, instale `xclip`, `xsel` ou `wl-clipboard`) |
 | `↑` `↓` | histórico de mensagens |
 | `ctrl+p` | paleta de comandos |
 | `ctrl+o` | retomar conversa |
