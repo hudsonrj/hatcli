@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hatcli"
-version = "0.3.1"
+version = "0.3.2"
 description = "hatcli - assistente de programação no terminal, com skills, agentes e especialistas"
 readme = "README.md"
 requires-python = ">=3.9"

@@ -24,11 +24,18 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .provider import BaseProvider, LLMResponse, ProviderError
 
 SYSTEM_LIMIT = 100_000
+IDLE_LIMIT = int(os.getenv("HATCLI_IDLE_TIMEOUT", "120") or 120)  # sem nenhum evento do CLI: travou
+START_LIMIT = int(os.getenv("HATCLI_START_TIMEOUT", "45") or 45)  # o 1º evento chega em segundos
+
+
+class _Stalled(ProviderError):
+    """O processo do CLI parou de emitir eventos."""
 TOOL_RESULT_LIMIT = 20_000
 MCP_PREFIX = "mcp__hatcli__"
 BRIDGE = Path(__file__).with_name("claude_bridge.py")
@@ -149,8 +156,13 @@ class ClaudeCliProvider(CliProvider):
             command = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                        "--tools", "", "--strict-mcp-config", "--mcp-config", str(mcp),
                        "--no-session-persistence", "--model", self.model, "--system-prompt", system]
-            with open(Path(tmp) / "stderr.txt", "w+", encoding="utf-8", errors="replace") as err:
-                return self._stream_tools(command, prompt, on_text, on_thinking, err)
+            for attempt in (1, 2):  # um processo travado é reiniciado uma vez
+                with open(Path(tmp) / f"stderr{attempt}.txt", "w+", encoding="utf-8", errors="replace") as err:
+                    try:
+                        return self._stream_tools(command, prompt, on_text, on_thinking, err)
+                    except _Stalled:
+                        if attempt == 2:
+                            raise
 
     def _stream_tools(self, command, prompt, on_text, on_thinking, err) -> LLMResponse:
         try:
@@ -161,13 +173,25 @@ class ClaudeCliProvider(CliProvider):
         except OSError as exc:
             raise ProviderError(f"Não consegui executar '{self.binary}': {exc}") from exc
         timed_out = threading.Event()
+        stalled = threading.Event()
+        started = time.monotonic()
+        last = [started]
+        got = [False]
+        done = threading.Event()
 
-        def expire() -> None:
-            timed_out.set()
-            _kill(proc)
+        def watch() -> None:
+            while not done.wait(2):
+                now = time.monotonic()
+                if now - started > self.config.timeout:
+                    timed_out.set()
+                    _kill(proc)
+                    return
+                if now - last[0] > (IDLE_LIMIT if got[0] else min(START_LIMIT, IDLE_LIMIT)):
+                    stalled.set()
+                    _kill(proc)
+                    return
 
-        timer = threading.Timer(self.config.timeout, expire)
-        timer.daemon = True
+        timer = threading.Thread(target=watch, daemon=True)
         timer.start()
         text: list[str] = []
         calls: list[dict] = []
@@ -178,6 +202,8 @@ class ClaudeCliProvider(CliProvider):
             proc.stdin.write(prompt)
             proc.stdin.close()
             for line in proc.stdout:
+                last[0] = time.monotonic()
+                got[0] = True
                 try:
                     event = json.loads(line)
                 except ValueError:
@@ -214,7 +240,7 @@ class ClaudeCliProvider(CliProvider):
                     final = event
                     break
         finally:
-            timer.cancel()
+            done.set()
             _kill(proc)
             err.seek(0)
             stderr = err.read()
@@ -222,6 +248,8 @@ class ClaudeCliProvider(CliProvider):
             return LLMResponse("".join(text), tool_calls=calls, usage=usage)
         if timed_out.is_set():
             raise ProviderError(f"'{self.binary}' não respondeu a tempo.")
+        if stalled.is_set():
+            raise _Stalled(f"'{self.binary}' ficou sem responder (travou).")
         if final is None:
             detail = stderr.strip()[-300:]
             raise ProviderError(f"'{self.binary}' terminou sem resposta. {self.login_hint} {detail}".strip())

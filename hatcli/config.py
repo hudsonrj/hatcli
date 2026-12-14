@@ -15,7 +15,7 @@ from . import paths
 PROVIDERS = ("hatkg", "ollama", "openai", "anthropic", "grok", "claude-cli", "codex-cli")
 HATKG_ALIASES = ("hatkg", "ollama")
 DEFAULT_MODELS = {
-    "hatkg": "llama3.2:1b",
+    "hatkg": "qwen3.5:9b",
     "ollama": "llama3.2:1b",
     "grok": "grok-4",
     "claude-cli": "sonnet",

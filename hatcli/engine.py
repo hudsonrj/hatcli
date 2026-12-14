@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-from . import agent_skills, context_manager, graph
+from . import agent_skills, context_manager, graph, paths
 from .agents import agent_registry
 from .config import CONFIG
 from .context import inject_context
@@ -29,8 +29,10 @@ MAX_STEPS = int(os.getenv("HATCLI_MAX_STEPS", "60") or 60)
 CHANGING_TOOLS = {"run_shell", "write_file", "edit_file"}
 READ_ONLY = {"read_file", "list_files", "grep_files", "code_search", "code_outline",
              "code_callers", "code_map", "use_skill"}
-PLAN_PROMPT = ("MODO PLANO: investigue com as ferramentas de leitura e entregue um plano numerado "
-               "(arquivos, mudanças, riscos e como verificar). Não altere nada nem rode comandos.")
+PLAN_PROMPT = ("MODO PLANO: investigue com as ferramentas de leitura. Se o pedido for para criar ou mudar algo, "
+               "entregue um plano numerado (arquivos, mudanças, riscos e como verificar) e termine perguntando se "
+               "pode executar. Se for só uma pergunta ou consulta, responda direto, sem formato de plano. "
+               "Não altere nada nem rode comandos.")
 
 
 def _spec(_name: str, description: str, required: list[str], **props) -> dict:
@@ -96,17 +98,19 @@ def summarize(name: str, args: dict) -> str:
     return str(args)
 
 
-WORK_STYLE = (
-    "--- Como trabalhar ---\n"
-    "Quando pedirem para criar ou implementar algo (skill, script, app, correção), entregue de ponta a ponta: "
-    "grave os arquivos com write_file/edit_file (não deixe só código no chat), rode ou teste com run_shell para "
-    "verificar, corrija o que falhar e só então termine com um resumo curto: o que foi feito, onde está e como usar. "
-    "Não pare no meio para perguntar o que dá para decidir sozinho. No modo plano, apenas proponha. "
-    "Nunca escreva uma chamada de ferramenta como texto/JSON: use o mecanismo de ferramentas. "
-    "Nunca invente caminhos de exemplo (como /path/to/...): descubra com list_files/grep_files. "
-    "Para criar uma skill, grave ~/.hatcli/skills/<nome>/SKILL.md com frontmatter `name` (igual à pasta, "
-    "minúsculas e hífens) e `description`, mais o corpo com as instruções e, se preciso, scripts ao lado."
-)
+def work_style() -> str:
+    return (
+        "--- Como trabalhar ---\n"
+        "Quando pedirem para criar ou implementar algo (skill, script, app, correção), entregue de ponta a ponta: "
+        "grave os arquivos com write_file/edit_file (não deixe só código no chat), rode ou teste com run_shell para "
+        "verificar, corrija o que falhar e só então termine com um resumo curto: o que foi feito, onde está e como usar. "
+        "Não pare no meio para perguntar o que dá para decidir sozinho. No modo plano, apenas proponha. "
+        "Nunca escreva uma chamada de ferramenta como texto/JSON: use o mecanismo de ferramentas. "
+        "Nunca invente caminhos de exemplo (como /path/to/...): descubra com list_files/grep_files. "
+        "Para criar uma skill, grave {skills}/<nome>/SKILL.md com frontmatter `name` (igual à pasta, "
+        "minúsculas e hífens) e `description`, mais o corpo com as instruções e, se preciso, scripts ao lado. "
+        "Depois de gravar, a skill já fica disponível nesta conversa (use_skill)."
+    ).replace("{skills}", str(paths.home() / "skills"))
 
 
 def system_prompt() -> str:
@@ -172,7 +176,7 @@ class Engine:
             parts = [self.custom_model.build_system_prompt(has_rag)]
         else:
             parts = [system_prompt()]
-        parts.append(WORK_STYLE)
+        parts.append(work_style())
         name, instructions = context_manager.project_instructions()
         if instructions:
             parts.append(f"--- Instruções do projeto ({name}) ---\n{instructions}")
@@ -522,6 +526,7 @@ class Engine:
                 raise Cancelled
             events.thinking(chunk)
 
+        nudged, nudge_at = False, -1
         try:
             for _ in range(MAX_STEPS):
                 self._check_cancel()
@@ -543,6 +548,15 @@ class Engine:
                     LLMMessage("assistant", response.content, tool_calls=response.tool_calls)
                 )
                 if not response.tool_calls:
+                    used_tools = any(m.role == "tool" for m in self.messages[checkpoint:])
+                    if not response.content.strip() and used_tools and not nudged:
+                        # terminou calado depois de trabalhar: pede o resumo uma vez
+                        nudged = True
+                        self.messages.pop()
+                        self.messages.append(LLMMessage(
+                            "user", "Resuma em poucas linhas o que foi feito e o resultado."))
+                        nudge_at = len(self.messages) - 1
+                        continue
                     break
                 calls = response.tool_calls
                 for call in calls:
@@ -566,6 +580,9 @@ class Engine:
                     events.tool_end(call["id"], ok, output)
                     self.messages.append(
                         LLMMessage("tool", output, tool_call_id=call["id"], name=call.get("name", "")))
+                    if ok and call.get("name") in ("write_file", "edit_file") and \
+                            str((call.get("arguments") or {}).get("path", "")).endswith("SKILL.md"):
+                        self.messages[0] = self._system()  # skill nova/alterada: catálogo atualizado
             else:
                 events.notice(f"Limite de {MAX_STEPS} passos atingido. Diga 'continue' para seguir (HATCLI_MAX_STEPS aumenta o limite).")
         except (Cancelled, KeyboardInterrupt):
@@ -578,6 +595,9 @@ class Engine:
             del self.messages[checkpoint:]
             raise
         finally:
+            if 0 < nudge_at < len(self.messages) and self.messages[nudge_at].role == "user" and \
+                    self.messages[nudge_at].content.startswith("Resuma em poucas linhas"):
+                del self.messages[nudge_at]  # o empurrão não fica no histórico
             self.last_seconds = time.monotonic() - started
             if self.autosave:
                 self.save()

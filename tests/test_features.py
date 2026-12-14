@@ -10,6 +10,8 @@ from hatcli.agents import agent_registry
 from hatcli.agents import custom as custom_agents
 from hatcli.config import CONFIG
 from hatcli.engine import Engine, Events
+import json
+
 from hatcli.provider import LLMMessage, LLMResponse, ProviderError, get_provider
 from hatcli.security import Permissions
 
@@ -484,3 +486,58 @@ def test_engine_runs_tool_call_written_as_text(isolated):
     tool_msgs = [m for m in engine.messages if m.role == "tool"]
     assert tool_msgs and "conteudo secreto" in tool_msgs[0].content
     assert engine.messages[-1].content.startswith("O arquivo diz")
+
+
+def test_claude_cli_stall_is_retried_then_reported(monkeypatch, tmp_path):
+    from hatcli import cli_provider
+    from hatcli.config import CONFIG
+    from hatcli.provider import LLMMessage, ProviderError
+
+    fake = tmp_path / "claude"
+    marker = tmp_path / "tentou"
+    fake.write_text(f'#!/bin/sh\nif [ ! -f {marker} ]; then touch {marker}; sleep 60; fi\n'
+                    'echo \'{"type":"result","result":"ok depois do retry","usage":{}}\'\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setattr(cli_provider, "IDLE_LIMIT", 1)
+    provider = cli_provider.ClaudeCliProvider(CONFIG)
+
+    class T:
+        name, description, parameters = "x", "d", {"type": "object", "properties": {}}
+
+    reply = provider.chat([LLMMessage("system", "s"), LLMMessage("user", "oi")], tools=[T()])
+    assert reply.content == "ok depois do retry"
+
+    marker.unlink()
+    (tmp_path / "claude").write_text("#!/bin/sh\nsleep 60\n")
+    try:
+        provider.chat([LLMMessage("user", "oi")], tools=[T()])
+        raise AssertionError("devia falhar")
+    except ProviderError as exc:
+        assert "sem responder" in str(exc)
+
+
+def test_new_skill_is_available_in_same_conversation(isolated):
+    from hatcli import paths
+
+    skill = paths.home() / "skills" / "minha-skill"
+    body = json.dumps({"path": str(skill / "SKILL.md"), "content":
+                       "---\nname: minha-skill\ndescription: faz coisas de teste\n---\nPasso 1."})
+    fake = Fake(LLMResponse("", [{"id": "c1", "name": "write_file", "arguments": json.loads(body)}]), "pronto")
+    engine = Engine(provider=fake, permissions=Permissions("auto"), autosave=False)
+    assert "minha-skill" not in engine.messages[0].content
+    engine.ask("crie a skill")
+    assert "minha-skill" in engine.messages[0].content
+    assert "Como trabalhar" in engine.messages[0].content and str(paths.home() / "skills") in engine.messages[0].content
+
+
+def test_silent_end_after_tools_is_nudged_once(isolated):
+    (isolated / "a.txt").write_text("x")
+    fake = Fake(tool_call("read_file", path="a.txt"), "", "Li o arquivo: x")
+    engine = Engine(provider=fake, autosave=False)
+    assert engine.ask("leia a.txt") == "Li o arquivo: x"
+    assert not any(m.content.startswith("Resuma em poucas linhas") for m in engine.messages)
+    # sem ferramentas, uma resposta vazia não dispara o empurrão
+    fake2 = Fake("")
+    assert Engine(provider=fake2, autosave=False).ask("oi") == ""
+    assert len(fake2.calls) == 1
