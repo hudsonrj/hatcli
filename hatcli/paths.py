@@ -13,6 +13,7 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 BUNDLED_MODELS = PACKAGE_DIR / "data" / "models"
+BUNDLED_ECC = PACKAGE_DIR / "data" / "ecc"  # agentes e skills do Everything Claude Code (MIT)
 
 
 def home() -> Path:

@@ -189,6 +189,9 @@ class HatTUIApp(App):
         total = engine.usage["input"] + engine.usage["output"]
         if total:
             status.append(f"  · {total:,} tokens".replace(",", "."))
+        avoided, percent = engine.graph_report()
+        if avoided:
+            status.append(f"  · graft −{ui.compact_tokens(avoided)} (~{percent}%)", style=ui.OK)
         self.query_one("#status", Static).update(status)
 
     def _tick(self) -> None:

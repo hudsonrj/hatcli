@@ -28,3 +28,8 @@ def tool_label(name: str) -> str:
 
 def short_path(path: str, home: str) -> str:
     return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+
+def compact_tokens(n: int) -> str:
+    """1234 -> 1,2k"""
+    return f"{n / 1000:.1f}k".replace(".", ",") if n >= 1000 else str(n)

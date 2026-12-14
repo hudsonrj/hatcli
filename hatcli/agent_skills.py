@@ -68,25 +68,70 @@ def roots() -> list[tuple[str, Path]]:
                   ("projeto", Path.cwd() / ".claude" / "skills")]
     if os.getenv("HATCLI_CLAUDE_SKILLS", "1") != "0":
         found.append(("claude", Path.home() / ".claude" / "skills"))
+    if os.getenv("HATCLI_ECC", "1") != "0":
+        found.append(("ecc", paths.BUNDLED_ECC / "skills"))  # por último: as suas sempre ganham
+    return found
+
+
+_BUNDLED: dict[str, dict[str, "AgentSkill"]] = {}  # o pacote não muda: lê uma vez só
+
+
+def _scan(origin: str, root: Path) -> dict[str, "AgentSkill"]:
+    found: dict[str, AgentSkill] = {}
+    if root.is_dir():
+        for folder in sorted(root.iterdir()):
+            if folder.is_dir() and (skill := _read(folder, origin)):
+                found.setdefault(skill.name, skill)
     return found
 
 
 def discover() -> dict[str, AgentSkill]:
     skills: dict[str, AgentSkill] = {}
     for origin, root in roots():
-        if root.is_dir():
-            for folder in sorted(root.iterdir()):
-                if folder.is_dir() and (skill := _read(folder, origin)):
-                    skills.setdefault(skill.name, skill)
+        if origin == "ecc":
+            if str(root) not in _BUNDLED:
+                _BUNDLED[str(root)] = _scan(origin, root)
+            found = _BUNDLED[str(root)]
+        else:
+            found = _scan(origin, root)
+        for name, skill in found.items():
+            skills.setdefault(name, skill)
     return skills
 
 
-def catalog(limit: int = 40) -> str:
-    skills = list(discover().values())[:limit]
+CATALOG_LIMIT = 40
+
+
+def catalog(limit: int = CATALOG_LIMIT) -> str:
+    """Poucas skills: lista tudo. Muitas (pacote ECC): só as suas + aviso para buscar com find_skills."""
+    skills = list(discover().values())
     if not skills:
         return ""
-    rows = "\n".join(f"- {s.name}: {s.description[:200]}" for s in skills)
-    return f"Skills instaladas (carregue com use_skill quando a tarefa combinar):\n{rows}"
+    mine = [s for s in skills if s.origin != "ecc"][:limit]
+    bundled = sum(1 for s in skills if s.origin == "ecc")
+    rows = "\n".join(f"- {s.name}: {s.description[:200]}" for s in mine)
+    if not bundled:
+        return f"Skills instaladas (carregue com use_skill quando a tarefa combinar):\n{rows}"
+    head = (f"Há {bundled} skills do pacote ECC (arquitetura, testes, segurança, linguagens, frameworks…). "
+            "Para uma tarefa especializada, busque com find_skills(query) e carregue com use_skill(name).")
+    return head + (f"\nSkills suas (use_skill):\n{rows}" if rows else "")
+
+
+def search(query: str, limit: int = 8) -> str:
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+    if not words:
+        return "Informe palavras-chave, por exemplo: 'testes python' ou 'segurança api'."
+    scored = []
+    for skill in discover().values():
+        name, desc = skill.name.lower(), skill.description.lower()
+        score = sum(3 for w in words if w in name) + sum(1 for w in words if w in desc)
+        if score:
+            scored.append((score, skill))
+    if not scored:
+        return f"Nenhuma skill combina com '{query}'. Tente outras palavras."
+    scored.sort(key=lambda item: (-item[0], item[1].name))
+    rows = "\n".join(f"- {s.name} [{s.origin}]: {s.description[:170]}" for _, s in scored[:limit])
+    return f"Skills encontradas (carregue com use_skill):\n{rows}"
 
 
 def load(name: str, file: str = "") -> str:

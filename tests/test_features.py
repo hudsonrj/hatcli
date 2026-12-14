@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from conftest import Fake, tool_call
 
-from hatcli import agent_skills, commands, context_manager, graph, routines
+from hatcli import agent_skills, commands, context_manager, graph, paths, routines
 from hatcli.agents import agent_registry
 from hatcli.agents import custom as custom_agents
 from hatcli.config import CONFIG
@@ -184,7 +184,8 @@ def test_import_skill_and_progressive_loading(tmp_path):
     assert "Passo 1" in loaded and "references/guia.md" in loaded
     assert agent_skills.load("revisar-sql", "references/guia.md") == "guia detalhado"
     assert agent_skills.load("revisar-sql", "../../.env").startswith("ERRO")
-    assert agent_skills.remove("revisar-sql") and not agent_skills.discover()
+    assert agent_skills.remove("revisar-sql")
+    assert not [x for x in agent_skills.discover().values() if x.origin != "ecc"]
 
 
 def test_import_rejects_bad_skills(tmp_path):
@@ -541,3 +542,76 @@ def test_silent_end_after_tools_is_nudged_once(isolated):
     fake2 = Fake("")
     assert Engine(provider=fake2, autosave=False).ask("oi") == ""
     assert len(fake2.calls) == 1
+
+
+def test_graph_saving_is_counted_and_reported(isolated, monkeypatch):
+    big = isolated / "grande.py"
+    big.write_text("def f():\n    pass\n" * 2000)          # ~9k tokens
+    monkeypatch.setattr(graph, "code_outline", lambda path: "def f()")
+    monkeypatch.setattr(graph, "available", lambda: True)
+    fake = Fake(tool_call("code_outline", path="grande.py"), "ok", "fim")
+    engine = Engine(provider=fake, permissions=Permissions("auto"), autosave=False)
+    assert engine.graph_report() == (0, 0)
+    engine.ask("estrutura de grande.py")
+    avoided, percent = engine.graph_report()
+    assert avoided > 5000 and percent > 0
+    from hatcli import commands
+    assert "tokens evitados" in commands._context(engine)
+    engine.new_session()
+    assert engine.graph_standing == 0
+
+
+def test_ecc_bundle_is_discovered_without_flooding_the_prompt(isolated):
+    skills = agent_skills.discover()
+    ecc = [s for s in skills.values() if s.origin == "ecc"]
+    assert len(ecc) >= 300
+    text = agent_skills.catalog()
+    assert "find_skills" in text and len(text) < 800        # não lista 300 skills no prompt
+    found = agent_skills.search("accessibility wcag")
+    assert "accessibility" in found
+    assert "ecc" in found and "Nenhuma" not in found
+    assert "Nenhuma skill" in agent_skills.search("zzzxyzqq")
+    names = [d["name"] for d in Engine(provider=Fake(), autosave=False).tool_defs()]
+    assert "find_skills" in names and "use_skill" in names
+    assert "Skill accessibility" in agent_skills.load("accessibility")
+
+
+def test_user_skill_overrides_ecc_and_switch_disables_bundle(isolated, monkeypatch):
+    folder = paths.home() / "skills" / "accessibility"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: accessibility\ndescription: minha versão\n---\ncorpo meu")
+    assert agent_skills.discover()["accessibility"].origin == "hatcli"
+    monkeypatch.setenv("HATCLI_ECC", "0")
+    assert all(s.origin != "ecc" for s in agent_skills.discover().values())
+    assert "find_skills" not in [d["name"] for d in Engine(provider=Fake(), autosave=False).tool_defs()]
+
+
+def test_ecc_agents_loaded_read_only_when_tools_have_no_write(isolated):
+    from hatcli.agents import custom
+    from hatcli.agents.registry import agent_registry
+
+    assert custom.load() >= 60
+    architect = agent_registry.get("a11y-architect")             # tools: Read, Write, Edit, Grep, Glob
+    assert architect and architect.mode == ""
+    readonly = [a for a in agent_registry.list() if getattr(a, "custom", False) and a.mode == "plan"]
+    assert readonly                                               # agentes sem Write/Bash viram só-leitura
+    assert agent_registry.get("coder") and not getattr(agent_registry.get("coder"), "custom", False)
+
+
+def test_skill_search_cli_and_listing_are_compact(isolated):
+    from typer.testing import CliRunner
+
+    from hatcli.cli import app
+
+    out = CliRunner().invoke(app, ["skill", "search", "accessibility wcag"]).output
+    assert "accessibility" in out and "ecc" in out
+    listed = commands._listing("skills")
+    assert "pacote ECC" in listed and listed.count("\n") < 60      # não despeja 328 linhas
+
+
+def test_find_skills_allowed_in_plan_mode(isolated):
+    fake = Fake(tool_call("find_skills", query="accessibility wcag"), "ok")
+    engine = Engine(provider=fake, permissions=Permissions("plan"), autosave=False)
+    engine.ask("procure uma skill de acessibilidade")
+    tool = next(m for m in engine.messages if m.role == "tool")
+    assert "accessibility" in tool.content and "Modo plano" not in tool.content

@@ -79,7 +79,12 @@ def _listing(what: str) -> str:
         rows = [f"- **{a.name}** — {a.description}" for a in agent_registry.list()]
     elif what == "skills":
         rows = [f"- **{s.name}** — {s.description}" for s in skill_registry.list()]
-        rows += [f"- **{s.name}** ({s.origin}) — {s.description[:100]}" for s in agent_skills.discover().values()]
+        found = list(agent_skills.discover().values())
+        rows += [f"- **{s.name}** ({s.origin}) — {s.description[:100]}" for s in found if s.origin != "ecc"]
+        bundled = len(found) - sum(1 for s in found if s.origin != "ecc")
+        if bundled:
+            rows.append(f"- **+{bundled} skills do pacote ECC** — o modelo as encontra com `find_skills`; "
+                        "no terminal: `hatcli skill search <texto>`")
     elif what == "routines":
         rows = [f"- **{r.name}** [{r.mode}] — {r.description}" for r in routines.discover().values()]
     elif what == "experts":
@@ -229,9 +234,18 @@ def _context(engine: Engine) -> str:
     used, limit = engine.context_usage()
     percent = min(100, used * 100 // max(limit, 1))
     bar = "█" * (percent // 5) + "░" * (20 - percent // 5)
-    return (f"`{bar}` **{percent}%** · ~{used:,} de {limit:,} tokens\n\n"
+    spent = engine.usage["input"] + engine.usage["output"]
+    text = (f"`{bar}` **{percent}%** · ~{used:,} de {limit:,} tokens\n\n"
             f"{len(engine.messages)} mensagens. `/compact` comprime; perto de "
-            f"{int(context_manager.COMPACT_AT * 100)}% isso acontece sozinho.").replace(",", ".")
+            f"{int(context_manager.COMPACT_AT * 100)}% isso acontece sozinho.\n\n"
+            f"Gastos nesta conversa: **{spent:,}** tokens (entrada {engine.usage['input']:,}, "
+            f"saída {engine.usage['output']:,}).")
+    avoided, share = engine.graph_report()
+    if avoided:
+        text += (f"\n\nMapa do código (graft): **~{avoided:,} tokens evitados** (~{share}% do que seria enviado), "
+                 f"em {engine.graph_calls} consulta(s). Estimativa: conta o arquivo inteiro que o `code_outline` "
+                 f"poupou de ler, reenviado a cada requisição.")
+    return text.replace(",", ".")
 
 
 def _todo(engine: Engine) -> str:

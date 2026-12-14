@@ -232,6 +232,28 @@ app.add_typer(model_app, name="model")
 def skill_list() -> None:
     """Lista as skills."""
     _table("Skills", ["Nome", "Descrição"], [(s.name, s.description) for s in skill_registry.list()])
+    found = agent_skills.discover().values()
+    own = sum(1 for s in found if s.origin != "ecc")
+    console.print(f"[dim]Skills SKILL.md: {own} suas e {len(found) - own} do pacote ECC. "
+                  "Busque com `hatcli skill search <texto>`.[/]")
+
+
+@skill_app.command("search")
+def skill_search(busca: str = typer.Argument(..., help="Palavras-chave, ex.: 'testes python'"),
+                 todas: bool = typer.Option(False, "--all", "-a", help="Lista todas, sem filtrar")) -> None:
+    """Busca nas skills SKILL.md (suas, de projeto e do pacote ECC)."""
+    skills = agent_skills.discover()
+    if todas:
+        rows = [(s.name, s.origin, s.description[:90]) for s in skills.values()]
+    else:
+        words = [w for w in busca.lower().split() if len(w) > 2]
+        scored = sorted(((sum(3 for w in words if w in s.name) + sum(1 for w in words if w in s.description.lower()), s)
+                         for s in skills.values()), key=lambda item: (-item[0], item[1].name))
+        rows = [(s.name, s.origin, s.description[:90]) for score, s in scored if score][:20]
+    if not rows:
+        console.print("Nenhuma skill encontrada.")
+        return
+    _table(f"Skills SKILL.md ({len(skills)} no total)", ["Nome", "Origem", "Descrição"], rows)
 
 
 @skill_app.command("run")

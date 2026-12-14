@@ -28,7 +28,7 @@ from .tools import NATIVE_TOOLS, TOOL_DEFS, execute_tool
 MAX_STEPS = int(os.getenv("HATCLI_MAX_STEPS", "60") or 60)
 CHANGING_TOOLS = {"run_shell", "write_file", "edit_file"}
 READ_ONLY = {"read_file", "list_files", "grep_files", "code_search", "code_outline",
-             "code_callers", "code_map", "use_skill"}
+             "code_callers", "code_map", "use_skill", "find_skills"}
 PLAN_PROMPT = ("MODO PLANO: investigue com as ferramentas de leitura. Se o pedido for para criar ou mudar algo, "
                "entregue um plano numerado (arquivos, mudanças, riscos e como verificar) e termine perguntando se "
                "pode executar. Se for só uma pergunta ou consulta, responda direto, sem formato de plano. "
@@ -113,6 +113,14 @@ def work_style() -> str:
     ).replace("{skills}", str(paths.home() / "skills"))
 
 
+GRAPH_STYLE = (
+    "--- Mapa do código (economiza tokens) ---\n"
+    "Para entender o projeto, comece por code_map (visão geral) e code_search (achar onde algo fica). "
+    "Antes de ler um arquivo grande, veja só as assinaturas com code_outline e leia com read_file apenas o trecho "
+    "necessário. Para saber quem usa uma função, use code_callers. Use grep_files para texto literal."
+)
+
+
 def system_prompt() -> str:
     base = CONFIG.system_prompt or (
         "Você é a hatcli, um assistente de programação no terminal. Seja direto e responda "
@@ -154,6 +162,9 @@ class Engine:
         self.title = ""
         self.cancel = threading.Event()
         self.usage = {"input": 0, "output": 0}
+        self.graph_standing = 0   # tokens que o mapa do código evitou e que ficariam em cada requisição
+        self.graph_avoided = 0    # soma, requisição a requisição, do que deixou de ser enviado
+        self.graph_calls = 0
         self.last_seconds = 0.0
         self.custom_model = None
         self.session_name = session_name or new_name()
@@ -177,6 +188,8 @@ class Engine:
         else:
             parts = [system_prompt()]
         parts.append(work_style())
+        if graph.available():
+            parts.append(GRAPH_STYLE)
         name, instructions = context_manager.project_instructions()
         if instructions:
             parts.append(f"--- Instruções do projeto ({name}) ---\n{instructions}")
@@ -189,6 +202,7 @@ class Engine:
     def reset(self) -> None:
         self.messages = [self._system()]
         self.todos, self.checkpoints, self.title = [], [], ""
+        self.graph_standing = 0
 
     def new_session(self) -> None:
         self.session_name = new_name()
@@ -265,6 +279,9 @@ class Engine:
         if agent_skills.discover():
             defs.append(_spec("use_skill", "Carrega as instruções de uma skill instalada.", ["name"],
                               name="Nome da skill", file="Arquivo da skill (opcional)"))
+        if any(s.origin == "ecc" for s in agent_skills.discover().values()):
+            defs.append(_spec("find_skills", "Busca skills por palavras-chave (nome e descrição).", ["query"],
+                              query="Palavras-chave, ex.: 'testes python', 'segurança api', 'docker'"))
         if os.getenv("HATCLI_SKILL_TOOLS") == "all":
             defs += skill_registry.to_tool_defs()
         elif self.custom_model:
@@ -419,6 +436,8 @@ class Engine:
                 output = self._plan_tool(args, events)
             elif name == "remember":
                 output = context_manager.remember(str(args.get("note", "")))
+            elif name == "find_skills":
+                output = agent_skills.search(str(args.get("query", "")))
             elif name == "use_skill":
                 output = agent_skills.load(str(args.get("name", "")), str(args.get("file") or ""))
             elif name == "spawn_agents":
@@ -426,8 +445,10 @@ class Engine:
                 output = self.run_parallel([tasks] if isinstance(tasks, str) else tasks, events)
             elif name == "code_search":
                 output = graph.code_search(str(args.get("query", "")))
+                self.graph_calls += 1
             elif name == "code_outline":
                 output = graph.code_outline(str(args.get("path", "")))
+                self._count_graph_saving(str(args.get("path", "")), output)
             elif name == "code_callers":
                 output = graph.code_callers(str(args.get("symbol", "")))
             elif name == "code_map":
@@ -442,6 +463,23 @@ class Engine:
         return not output.startswith("ERRO"), output
 
     # ------------------------------------------------------------ contexto
+    def _count_graph_saving(self, path: str, outline: str) -> None:
+        """Estimativa: o arquivo inteiro (que o modelo teria lido) menos as assinaturas devolvidas."""
+        self.graph_calls += 1
+        try:
+            file = Path(path).expanduser()
+            size = (file if file.is_absolute() else Path.cwd() / file).stat().st_size
+        except OSError:
+            return
+        saved = max(0, size // 4 - len(outline) // 4)
+        self.graph_standing += saved
+
+    def graph_report(self) -> tuple[int, int]:
+        """(tokens evitados, % do total que seria enviado sem o mapa)."""
+        spent = self.usage["input"] + self.usage["output"]
+        total = spent + self.graph_avoided
+        return self.graph_avoided, (self.graph_avoided * 100 // total if total else 0)
+
     def context_usage(self) -> tuple[int, int]:
         tools = self.provider.build_tools(self.tool_defs())
         return (context_manager.estimate_tokens(self.messages, tools),
@@ -455,6 +493,7 @@ class Engine:
             self.provider, self.messages, limit, focus, self.todos,
             attach=lambda p: not is_sensitive_path(p))
         self.checkpoints = []  # os índices antigos não valem mais
+        self.graph_standing = 0  # o conteúdo antigo saiu do contexto
         if self.autosave:
             save_session(self.session_name, self.messages, self.todos, self.checkpoints, self.title)
         return f"Contexto compactado: ~{before} → ~{self.context_usage()[0]} tokens."
@@ -540,6 +579,7 @@ class Engine:
                 response = self._request(outgoing, tools, on_text, on_thinking)
                 for key in self.usage:
                     self.usage[key] += response.usage.get(key, 0)
+                self.graph_avoided += self.graph_standing
                 if not response.tool_calls:
                     response.tool_calls = recover_text_calls(
                         response.content, {d["name"] for d in self.tool_defs()})

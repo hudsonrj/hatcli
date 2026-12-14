@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 
 Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
 
-Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.2 sh`.
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.3 sh`.
 
 **Alternativas**
 
@@ -113,6 +113,12 @@ Padrão aberto `SKILL.md` (as da Anthropic, do Claude Code ou de qualquer reposi
 Também são lidas `~/.hatcli/skills/` e, se existirem, `~/.claude/skills/` (desligue com `HATCLI_CLAUDE_SKILLS=0`).
 Importar não executa nada, e `allowed-tools` é ignorado: skill nenhuma se autoaprova.
 
+**Pacote ECC incluído.** A hatcli já vem com os 72 agentes e as 328 skills do
+[Everything Claude Code](https://github.com/affaan-m/ecc) (MIT, copiados sem alteração; veja `hatcli/data/ecc/NOTICE.md`).
+As skills não entram no prompt (seriam milhares de tokens): o modelo as encontra com a ferramenta `find_skills` e carrega
+a escolhida com `use_skill`. No terminal: `hatcli skill search <texto>`. Agentes do ECC sem `Write`/`Edit`/`Bash` em `tools:`
+rodam só em leitura (modo plano). As suas skills e agentes com o mesmo nome têm prioridade; `HATCLI_ECC=0` desliga o pacote.
+
 ## Provedores
 
 `/provider` troca na hora; `hatcli setup` guarda as chaves.
@@ -138,6 +144,8 @@ Confira os termos do seu plano antes de usar.
 em `~/.hatcli/tools` (em segundo plano, sem scripts de instalação, portanto sem a telemetria dele; `HATCLI_NO_GRAFT=1` desliga)
 e o cache fica em `~/.hatcli/graph`, nunca dentro do projeto. O modelo ganha `code_search`, `code_outline`, `code_callers`
 e `code_map`. Manual: `hatcli graph install|build|ask|map`.
+A barra de status mostra os tokens gastos e a economia estimada (`graft −15,5k (~89%)`): conta o arquivo inteiro que o
+`code_outline` poupou de ler, reenviado a cada requisição seguinte; `/context` detalha. É uma estimativa, não uma medição.
 
 ## Segurança
 

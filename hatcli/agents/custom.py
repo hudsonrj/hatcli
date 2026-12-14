@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -51,9 +52,21 @@ def delete(name: str) -> bool:
     return False
 
 
+def _mode_from_tools(meta: dict) -> str:
+    """Agente do ECC declara `tools:`; sem escrita nem shell, ele é só de leitura (modo plano)."""
+    tools = meta.get("tools")
+    if isinstance(tools, str):
+        tools = [t.strip() for t in tools.split(",")]
+    if not isinstance(tools, list) or not tools:
+        return ""
+    names = {str(t).strip().lower() for t in tools}
+    return "" if names & {"write", "edit", "multiedit", "bash", "notebookedit"} else "plan"
+
+
 def load() -> int:
     count = 0
-    for folder in folders():
+    bundled = [paths.BUNDLED_ECC / "agents"] if os.getenv("HATCLI_ECC", "1") != "0" else []
+    for folder in [*bundled, *folders()]:
         for file in sorted(folder.glob("*.md")):
             meta, body = _split(file.read_text(encoding="utf-8", errors="replace"))
             if not NAME.fullmatch(file.stem) or not body.strip():
@@ -63,6 +76,7 @@ def load() -> int:
             agent_registry.register(file.stem, str(meta.get("description", "")), body.strip())
             agent = agent_registry.get(file.stem)
             agent.custom = True
-            agent.mode = str(meta["mode"]) if str(meta.get("mode", "")) in MODES else ""
+            agent.mode = str(meta["mode"]) if str(meta.get("mode", "")) in MODES else (
+                _mode_from_tools(meta) if folder in bundled else "")
             count += 1
     return count
