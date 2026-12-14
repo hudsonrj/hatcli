@@ -183,6 +183,10 @@ class HatTUIApp(App):
         label, color = {"plan": ("PLANO", ui.OK), "ask": ("perguntar", ui.MUTED),
                         "edits": ("editar", ui.WARN), "auto": ("⚠ AUTOMÁTICO", ui.ERR)}.get(mode, (mode, ui.MUTED))
         status.append(f"  ⇥ {label}", style=color)
+        if engine.active_specialist:
+            status.append(f"  ◆ {engine.active_specialist}", style=ui.ACCENT)
+        elif engine.auto_agent:
+            status.append("  ◇ auto", style=ui.MUTED)
         if not self.busy and len(engine.messages) > 2:
             used, limit = engine.context_usage()
             status.append(f"  · contexto {min(100, used * 100 // max(limit, 1))}%", style=ui.MUTED)
@@ -424,7 +428,7 @@ class HatTUIApp(App):
         prompt.replace(new, (row, col - len(old)), (row, col))
         # comandos sem argumento executam direto no enter
         if submit and new.strip() in ("/help", "/new", "/resume", "/sessions", "/model", "/expert", "/mode", "/plan",
-                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit", "/copy"):
+                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit", "/copy", "/especialista"):
             self.post_message(Prompt.Submitted(new.strip()))
 
     def on_prompt_menu(self, event: Prompt.Menu) -> None:

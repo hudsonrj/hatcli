@@ -29,6 +29,7 @@ MODE_INFO = {
 COMMANDS = {
     "/help": "mostra a ajuda",
     "/copy": "copia a última resposta (/copy all: a conversa toda; atalho ctrl+y)",
+    "/especialista": "escolha automática do agente especialista: on | off | status (também /specialist)",
     "/mode": "modo de execução: plan | ask | edits | auto",
     "/plan": "liga/desliga o modo plano (só lê e propõe)",
     "/auto": "liga/desliga a execução automática",
@@ -123,6 +124,8 @@ def handle(engine: Engine, line: str) -> Outcome:
         if command == "/memory":
             return Outcome("text", context_manager.remember(rest) if rest else
                            (context_manager.read_memory() or "Nenhuma anotação ainda. Use `/memory <anotação>`."))
+        if command in ("/especialista", "/specialist"):
+            return Outcome("text", _specialist(engine, rest.lower()))
         if command == "/resume":
             if not rest:
                 return Outcome("pick", arg="session")
@@ -241,6 +244,26 @@ def _context(engine: Engine) -> str:
                  f"em {engine.graph_calls} consulta(s). Estimativa: conta o arquivo inteiro que o `code_outline` "
                  f"poupou de ler, reenviado a cada requisição.")
     return text.replace(",", ".")
+
+
+def _specialist(engine: Engine, arg: str) -> str:
+    from .config import save_user_env
+
+    if arg in ("on", "ligar", "liga", "1"):
+        engine.auto_agent = True
+        save_user_env({"HATCLI_AUTO_AGENT": "1"})
+        return ("Escolha automática de especialista **ligada**: a cada pedido a hatcli usa o agente que combina "
+                "(só quando tem confiança). Desligue com `/especialista off`.")
+    if arg in ("off", "desligar", "desliga", "0"):
+        engine.auto_agent = False
+        save_user_env({"HATCLI_AUTO_AGENT": "0"})
+        return "Escolha automática de especialista **desligada**. Você ainda pode chamar um à mão: `/agent <nome> <pedido>`."
+    if arg not in ("", "status"):
+        return "Use: `/especialista on | off | status`"
+    state = "ligada" if engine.auto_agent else "desligada"
+    last = f" Último escolhido: **{engine.active_specialist}**." if engine.active_specialist else ""
+    return (f"Escolha automática de especialista: **{state}**.{last}\n\n"
+            "`/especialista on|off` muda e grava a preferência (`HATCLI_AUTO_AGENT`).")
 
 
 def _todo(engine: Engine) -> str:

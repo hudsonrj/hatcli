@@ -637,3 +637,79 @@ def test_find_agents_and_named_subagents(isolated, monkeypatch):
     assert "find_agents" in names and "Especialistas" in engine.messages[0].content
     # nome inexistente é recusado com orientação
     assert "ERRO: especialista desconhecido" in engine.run_parallel(["x"], None, ["nao-existe"])
+
+
+ROUTES = [
+    ("audite a acessibilidade desta tela de login", "a11y-architect"),
+    ("revise este código python", "python-reviewer"),
+    ("review my Go code for concurrency issues", "go-reviewer"),
+    ("faça uma revisão de segurança do meu endpoint de login", "security-reviewer"),
+    ("tem um problema de injeção de SQL e XSS nessa API, ajude a corrigir", "security-reviewer"),
+    ("otimize essa consulta SQL do postgres que está lenta", "database-reviewer"),
+    ("a compilação do meu projeto rust falha", "rust-build-resolver"),
+    ("o app está lento, analise o desempenho", "performance-optimizer"),
+    ("meu roteador não acessa a internet, diagnostique a rede", "network-troubleshooter"),
+    ("atualize a documentação do projeto", "doc-updater"),
+    ("escreva testes primeiro com TDD para esta função", "tdd-guide"),
+    ("revise este código", "code-reviewer"),
+    ("simplifique este código para ficar mais legível", "code-simplifier"),
+]
+NO_ROUTE = ["oi", "tudo bem?", "explique o que é uma lista em python", "crie um script que soma dois numeros",
+            "leia o arquivo main.py e me diga o que ele faz", "qual a diferença entre git merge e rebase",
+            "rode os testes", "corrija o typo na linha 3 do README", "explique como funciona o git", "/help"]
+
+
+def test_router_picks_the_right_specialist_and_stays_quiet_otherwise(isolated):
+    from hatcli import router
+
+    custom_agents.load()
+    for text, want in ROUTES:
+        chosen = router.pick(text)
+        assert chosen and chosen.name == want, (text, chosen and chosen.name, router.rank(text, 3))
+    for text in NO_ROUTE:
+        assert router.pick(text) is None, (text, router.rank(text, 2))
+
+
+def test_engine_applies_specialist_automatically_and_can_be_switched_off(isolated):
+    custom_agents.load()
+    fake = Fake("achados", "resposta normal")
+    engine = Engine(provider=fake, permissions=Permissions("edits"), autosave=False)
+    notes = []
+
+    class Ev(Events):
+        def notice(self, text):
+            notes.append(text)
+
+    engine.ask("audite a acessibilidade desta tela de login", Ev())
+    assert engine.active_specialist == "a11y-architect"
+    assert any("Especialista escolhido: a11y-architect" in n for n in notes)
+    sent = " ".join(m.content for m in fake.calls[0][0])
+    assert "Accessibility Architect" in sent                       # a persona foi aplicada
+    assert engine.permissions.mode == "edits"                      # a escolha automática não restringe permissões
+
+    engine.auto_agent = False
+    engine.ask("audite a acessibilidade desta tela de login", Ev())
+    assert engine.active_specialist == ""
+    assert "Accessibility Architect" not in " ".join(m.content for m in fake.calls[1][0][-1:])
+
+
+def test_specialist_toggle_command_persists(isolated):
+    from hatcli.config import read_values
+
+    engine = Engine(provider=Fake(), autosave=False)
+    assert engine.auto_agent
+    assert "desligada" in commands.handle(engine, "/especialista off").text
+    assert engine.auto_agent is False and read_values().get("HATCLI_AUTO_AGENT") == "0"
+    assert "ligada" in commands.handle(engine, "/especialista on").text
+    assert engine.auto_agent and read_values().get("HATCLI_AUTO_AGENT") == "1"
+    assert "ligada" in commands.handle(engine, "/especialista").text
+    assert commands.handle(engine, "/especialista xyz").text.startswith("Use:")
+
+
+def test_subagents_and_explicit_instructions_never_auto_route(isolated):
+    custom_agents.load()
+    sub = Engine(provider=Fake("ok"), autosave=False, subagent=True)
+    assert sub.auto_agent is False
+    explicit = Engine(provider=Fake("ok"), autosave=False)
+    explicit.ask("audite a acessibilidade desta tela de login", instructions="Atue como X")
+    assert explicit.active_specialist == ""

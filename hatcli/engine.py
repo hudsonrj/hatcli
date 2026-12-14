@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
-from . import agent_skills, context_manager, graph, paths
+from . import agent_skills, context_manager, graph, paths, router
 from .agents import agent_registry
 from .config import CONFIG
 from .context import inject_context
@@ -158,6 +158,8 @@ class Engine:
         self.permissions = permissions or Permissions("readonly")
         self.autosave = autosave
         self.subagent = subagent
+        self.auto_agent = CONFIG.auto_agent and not subagent  # /especialista on|off
+        self.active_specialist = ""
         self.provider_factory = provider_factory or (lambda: get_provider(CONFIG))
         self.todos: list[dict] = []
         self.checkpoints: list[dict] = []  # um por turno: estado dos arquivos antes
@@ -555,6 +557,12 @@ class Engine:
     def ask(self, text: str, events: Optional[Events] = None, instructions: str = "") -> str:
         """Envia uma mensagem e roda o ciclo de ferramentas até a resposta final."""
         events = events or Events()
+        if not instructions and not self.subagent:
+            self.active_specialist = ""
+            if self.auto_agent and (chosen := router.pick(text)):
+                events.notice(f"Especialista escolhido: {chosen.name} — {(chosen.description or '')[:70]} "
+                              "(desligue com /especialista off)")
+                return self.run_agent(chosen.name, text, events, restrict=False)
         cancel = self.cancel = threading.Event()  # um por turno
         started = time.monotonic()
 
@@ -674,7 +682,7 @@ class Engine:
         last = self.messages[-1]
         return last.content if last.role == "assistant" else ""
 
-    def run_agent(self, name: str, text: str, events: Optional[Events] = None) -> str:
+    def run_agent(self, name: str, text: str, events: Optional[Events] = None, restrict: bool = True) -> str:
         agent = agent_registry.get(name)
         if not agent:
             raise ValueError(f"Agente não encontrado: {name}")
@@ -683,7 +691,8 @@ class Engine:
             if not result.ok:
                 raise ValueError(result.error)
             return result.output
-        mode = getattr(agent, "mode", "")
+        self.active_specialist = name
+        mode = getattr(agent, "mode", "") if restrict else ""  # escolha automática só muda o jeito, não as permissões
         previous = self.permissions.mode
         self.permissions.mode = self.permissions.restrict(mode)
         try:
