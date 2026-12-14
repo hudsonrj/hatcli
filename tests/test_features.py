@@ -343,3 +343,117 @@ def test_graph_missing_binary_is_explained(monkeypatch, tmp_path):
 def test_graph_refuses_home(monkeypatch):
     monkeypatch.chdir(Path.home())
     assert graph.build().startswith("ERRO")
+
+
+# ------------------------------------------------------------ claude-cli com ferramentas
+def _claude_events(*events) -> str:
+    import json
+
+    return "".join(json.dumps(e) + "\n" for e in events)
+
+
+TOOL_TURN = _claude_events(
+    {"type": "system", "subtype": "init"},
+    {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "vou ler"}}},
+    {"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": "vou ler"}]}},
+    {"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "tool_use", "id": "t1", "name": "mcp__hatcli__read_file", "input": {"path": "nota.txt"}}]}},
+    {"type": "system", "subtype": "permission_denied"},
+    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True}]}},
+    {"type": "stream_event", "event": {"type": "message_stop"}},
+)
+FINAL_TURN = _claude_events(
+    {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "diz "}}},
+    {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "olá"}}},
+    {"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "diz olá"}]}},
+    {"type": "result", "subtype": "success", "is_error": False, "result": "diz olá",
+     "usage": {"input_tokens": 10, "output_tokens": 3}},
+)
+
+
+def fake_claude(tmp_path, monkeypatch) -> Path:
+    """'claude' falso: pede read_file até receber o resultado e depois responde.
+    Depois do stream fica parado, para provar que a hatcli encerra o processo."""
+    (tmp_path / "tool.jsonl").write_text(TOOL_TURN)
+    (tmp_path / "final.jsonl").write_text(FINAL_TURN)
+    bin_dir = tmp_path / "bin"
+    script(bin_dir, "claude",
+           f'echo "$*" >> {tmp_path}/args.txt; echo "KEY=${{ANTHROPIC_API_KEY:-nenhuma}}" >> {tmp_path}/args.txt\n'
+           f'cat > {tmp_path}/stdin.txt\n'
+           f'if grep -q "Resultado de read_file" {tmp_path}/stdin.txt; then cat {tmp_path}/final.jsonl; '
+           f'else cat {tmp_path}/tool.jsonl; sleep 30; fi\n')
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-segredo")
+    return tmp_path
+
+
+def test_claude_cli_returns_tool_calls_and_stops_claude(tmp_path, monkeypatch):
+    import time
+    from dataclasses import replace
+
+    from hatcli.provider import LLMTool
+
+    fake_claude(tmp_path, monkeypatch)
+    provider = get_provider(replace(CONFIG, provider="claude-cli", model="sonnet"))
+    tools = [LLMTool("read_file", "Lê um arquivo", {"type": "object", "properties": {"path": {"type": "string"}}})]
+    got = []
+    started = time.monotonic()
+    response = provider.chat([LLMMessage("user", "leia nota.txt")], tools=tools, on_text=got.append)
+    assert time.monotonic() - started < 10  # não esperou o 'sleep 30'
+    assert response.tool_calls == [{"id": "t1", "name": "read_file", "arguments": {"path": "nota.txt"}}]
+    assert response.content == "vou ler" and got == ["vou ler"]  # texto não sai duplicado
+    args = (tmp_path / "args.txt").read_text()
+    assert "--mcp-config" in args and "--strict-mcp-config" in args and "--tools  " in args
+    assert "KEY=nenhuma" in args
+
+
+def test_claude_cli_tool_loop_through_engine(tmp_path, monkeypatch):
+    from hatcli.config import CONFIG as cfg
+
+    fake_claude(tmp_path, monkeypatch)
+    monkeypatch.setattr(cfg, "provider", "claude-cli")
+    monkeypatch.setattr(cfg, "model", "sonnet")
+    Path("nota.txt").write_text("conteúdo secreto da nota")
+    engine = Engine(provider=get_provider(cfg), permissions=Permissions("auto"))
+    answer = engine.ask("leia nota.txt")
+    assert answer == "diz olá"
+    sent = (tmp_path / "stdin.txt").read_text()
+    assert 'Assistente chamou read_file({"path": "nota.txt"})' in sent
+    assert "conteúdo secreto da nota" in sent  # a hatcli executou a ferramenta e devolveu o resultado
+
+
+def test_claude_cli_error_result_is_explained(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from hatcli.provider import LLMTool
+
+    bin_dir = tmp_path / "bin"
+    (tmp_path / "err.jsonl").write_text(_claude_events(
+        {"type": "result", "subtype": "error", "is_error": True, "result": "Invalid API key · Please run /login"}))
+    script(bin_dir, "claude", f"cat > /dev/null; cat {tmp_path}/err.jsonl\n")
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    provider = get_provider(replace(CONFIG, provider="claude-cli", model="sonnet"))
+    with pytest.raises(ProviderError, match="/login"):
+        provider.chat([LLMMessage("user", "oi")], tools=[LLMTool("read_file", "", {})])
+
+
+def test_claude_bridge_lists_tools(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    from hatcli.cli_provider import BRIDGE
+
+    defs = tmp_path / "tools.json"
+    defs.write_text(json.dumps([{"name": "read_file", "description": "Lê", "parameters": {"type": "object"}}]))
+    requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_file"}}]
+    out = subprocess.run([sys.executable, "-I", str(BRIDGE), str(defs)], capture_output=True, text=True,
+                         input="".join(json.dumps(r) + "\n" for r in requests), timeout=20).stdout
+    replies = [json.loads(line) for line in out.splitlines()]
+    assert [r["id"] for r in replies] == [1, 2, 3]
+    assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
+    assert replies[1]["result"]["tools"][0]["name"] == "read_file"
+    assert replies[2]["result"]["isError"] is True  # quem executa é a hatcli

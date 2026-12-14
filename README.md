@@ -117,8 +117,14 @@ Importar não executa nada, e `allowed-tools` é ignorado: skill nenhuma se auto
 | `openai`, `anthropic`, `grok` | chave de API (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`) |
 | `claude-cli`, `codex-cli` | sua **assinatura**, usando o CLI oficial (`claude`, `codex`) que você já instalou e logou |
 
-Nos provedores `*-cli` a hatcli só executa o CLI como processo filho, em modo conversa e **sem** as ferramentas da hatcli;
-ela não lê nem copia o seu login. Confira os termos do seu plano antes de usar.
+Nos provedores `*-cli` a hatcli só executa o CLI como processo filho; ela não lê nem copia o seu login.
+Confira os termos do seu plano antes de usar.
+
+- **`claude-cli` tem as ferramentas da hatcli.** Elas chegam ao `claude` por um servidor MCP que só as descreve. Quando o
+  Claude pede uma, a hatcli encerra o `claude`, executa a ferramenta com as permissões de sempre (modos plan/ask/auto,
+  aprovação, `/undo`) e manda o resultado na próxima rodada. As ferramentas nativas do Claude Code ficam desligadas.
+  Cada passo abre um `claude` novo, então espere alguns segundos a mais por passo.
+- **`codex-cli` funciona só em modo conversa**, sem as ferramentas da hatcli.
 
 ## Mapa do código (graft)
 
