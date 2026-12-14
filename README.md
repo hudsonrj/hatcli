@@ -4,27 +4,31 @@ Assistente de programação no terminal, com interface visual, ferramentas, skil
 
 ## Instalação
 
-Requer Node 16+ e Python 3.9+. Na primeira execução a hatcli prepara um ambiente Python isolado em `~/.hatcli/runtime`.
+Requer git e Python 3.9+. O instalador baixa o código em `~/.local/share/hatcli`, cria um ambiente Python isolado e coloca o comando `hatcli` em `~/.local/bin`. Rodar o mesmo comando de novo atualiza a instalação.
+
+**Linux / macOS**
 
 ```bash
-npm install -g hatcli     # ou, sem instalar: npx hatcli
+curl -fsSL https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.sh | sh
 ```
 
-Enquanto o pacote não estiver publicado no npm, instale direto do GitHub:
+Funciona com `| sh` ou `| bash`. No macOS, se faltar git ou Python, rode `xcode-select --install` (ou `brew install git python`).
 
-```bash
-npm install -g github:hudsonrj/hatcli
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 ```
 
-Sem Node:
+Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
+
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.0 sh`.
+
+**Alternativas**
 
 ```bash
-# Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.sh | bash
-# Windows (PowerShell)
-iwr -useb https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
-# ou com pipx
 pipx install git+https://github.com/hudsonrj/hatcli.git
+npm install -g github:hudsonrj/hatcli     # requer Node 16+
 ```
 
 ## Começando
