@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 
 Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
 
-Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.0 sh`.
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.1 sh`.
 
 **Alternativas**
 
