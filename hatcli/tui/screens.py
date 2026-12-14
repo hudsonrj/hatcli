@@ -67,6 +67,51 @@ class Picker(ModalScreen):
         self.dismiss(self.visible_items[event.option_index][0])
 
 
+class SessionPicker(Picker):
+    """Como no Claude Code/Codex: título, quando, nº de pedidos e pasta; filtra por texto."""
+
+    BINDINGS = Picker.BINDINGS + [Binding("ctrl+g", "toggle_all", "Todas as pastas", show=False, priority=True)]
+
+    def __init__(self, infos: list[dict], here: str) -> None:
+        super().__init__("Retomar conversa", [])
+        self.infos = infos
+        self.here = here
+        self.show_all = not any(i["cwd"] == here for i in infos)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(self.heading, classes="dialog-title")
+            yield Input(placeholder="digite para buscar…")
+            yield OptionList()
+            yield Static("", classes="dialog-help", id="session-help")
+
+    def on_mount(self) -> None:
+        self._fill("")
+
+    def action_toggle_all(self) -> None:
+        self.show_all = not self.show_all
+        self._fill(self.query_one(Input).value)
+
+    def _fill(self, query: str) -> None:
+        options = self.query_one(OptionList)
+        options.clear_options()
+        q = query.lower()
+        rows = [i for i in self.infos if (self.show_all or i["cwd"] == self.here)
+                and q in f"{i['title']} {i['cwd']}".lower()]
+        self.visible_items = [(i["name"], i["title"]) for i in rows]
+        for i in rows:
+            label = Text(i["title"][:70])
+            label.append(f"\n   {i['ago']} · {i['turns']} pedido(s)", style=ui.MUTED)
+            if self.show_all:
+                label.append(f" · {i['cwd']}", style=ui.MUTED)
+            options.add_option(Option(label))
+        if rows:
+            options.highlighted = 0
+        scope = "todas as pastas" if self.show_all else "esta pasta"
+        self.query_one("#session-help", Static).update(
+            f"{len(rows)} em {scope} · enter retoma · ctrl+g pastas · esc")
+
+
 class Permission(ModalScreen):
     """Devolve 'yes', 'always' ou 'no'."""
 

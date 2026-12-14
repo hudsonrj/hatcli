@@ -171,3 +171,58 @@ def test_clipboard_roundtrip_with_fake_tools(monkeypatch, tmp_path):
     monkeypatch.setattr(clipboard, "_PASTE", [["xclip", "-selection", "clipboard", "-o"]])
     assert clipboard.copy("olá")
     assert clipboard.paste() == "olá"
+
+
+def _save(name, text, cwd, monkeypatch):
+    import os as _os
+
+    from hatcli import session
+    from hatcli.provider import LLMMessage
+
+    monkeypatch.chdir(cwd)
+    session.save_session(name, [LLMMessage("system", "s"), LLMMessage("user", text),
+                                LLMMessage("assistant", "ok")], title=text)
+    return _os.getcwd()
+
+
+def test_find_session_by_title_number_and_last(monkeypatch, tmp_path):
+    from hatcli import session
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(); b.mkdir()
+    _save("s1", "corrigir login do app", a, monkeypatch)
+    _save("s2", "escrever testes do parser", b, monkeypatch)
+    monkeypatch.chdir(a)
+    assert session.find_session("login") == "s1"
+    assert session.find_session("parser") == "s2"      # cai para outras pastas
+    assert session.find_session("last") == "s1"        # a desta pasta primeiro
+    assert session.find_session("1") == "s1"
+    assert session.find_session("nada-disso") == ""
+    assert [i["name"] for i in session.list_infos(str(a))] == ["s1"]
+
+
+async def test_resume_picker_filters_and_resumes(monkeypatch, tmp_path):
+    from hatcli.tui.screens import SessionPicker
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(); b.mkdir()
+    _save("s1", "corrigir login do app", a, monkeypatch)
+    _save("s2", "escrever testes do parser", b, monkeypatch)
+    monkeypatch.chdir(a)
+    app = HatTUIApp(provider=Fake("x"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await submit(pilot, app, "/resume")
+        await pilot.pause(0.2)
+        picker = app.screen
+        assert isinstance(picker, SessionPicker)
+        assert [v[0] for v in picker.visible_items] == ["s1"]      # só a pasta atual
+        await pilot.press("ctrl+g")
+        assert {v[0] for v in picker.visible_items} == {"s1", "s2"}
+        await pilot.press(*"parser")
+        assert [v[0] for v in picker.visible_items] == ["s2"]
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        assert app.engine.session_name == "s2"
+        assert any(m.content == "escrever testes do parser" for m in app.engine.messages)

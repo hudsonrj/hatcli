@@ -27,7 +27,7 @@ from .models.rag import LightRAG, get_rag, set_rag
 from .models.registry import check_name, model_registry
 from .provider import ProviderError, get_provider
 from .security import Permissions
-from .session import delete_session, latest_session, list_sessions, session_title
+from .session import delete_session, find_session, latest_session, list_infos, list_sessions, session_title
 from .skills import skill_registry
 
 app = typer.Typer(
@@ -72,6 +72,11 @@ MODE_CHOICES = ("plan", "ask", "edits", "auto")
 def _resolve(session: Optional[str], continue_: bool, mode: str) -> tuple[Optional[str], str]:
     if mode and mode not in MODE_CHOICES:
         _fail(f"Modo inválido: {mode}. Use: {', '.join(MODE_CHOICES)}")
+    if session:
+        found = find_session(session)
+        if not found:
+            _fail(f"Nenhuma conversa corresponde a '{session}'. Veja: hatcli resume")
+        session = found
     if continue_ and not session:
         session = latest_session()
         if not session:
@@ -111,6 +116,32 @@ def _default(
     if ctx.invoked_subcommand is None:
         session, chosen = _resolve(resume, continue_, "plan" if plan else "auto" if auto else mode)
         _launch_tui(session, None, chosen)
+
+
+@app.command()
+def resume(
+    busca: Optional[str] = typer.Argument(None, help="Trecho do título, nome, número ou 'last'"),
+    todas: bool = typer.Option(False, "--all", "-a", help="Lista conversas de todas as pastas"),
+    mode: str = typer.Option("", "--mode", help="plan | ask | edits | auto"),
+) -> None:
+    """Escolhe uma conversa salva e retoma (como /resume)."""
+    if busca:
+        session, chosen = _resolve(busca, False, mode)
+    else:
+        infos = list_infos(None if todas else os.getcwd())
+        if not infos:
+            _fail("Nenhuma conversa salva" + ("." if todas else " nesta pasta. Use --all para ver as de outras pastas."))
+        shown = infos[:20]
+        for n, i in enumerate(shown, 1):
+            where = f"  [dim]{i['cwd']}[/]" if todas else ""
+            console.print(f"[bold]{n:>2}[/] {i['title'][:70]}  [dim]{i['ago']} · {i['turns']} pedido(s)[/]{where}")
+        pick = typer.prompt("Número da conversa (enter cancela)", default="", show_default=False)
+        if not pick.strip().isdigit() or not 1 <= int(pick) <= len(shown):
+            raise typer.Exit()
+        session, chosen = shown[int(pick) - 1]["name"], mode
+        if chosen and chosen not in MODE_CHOICES:
+            _fail(f"Modo inválido: {chosen}.")
+    _launch_tui(session, None, chosen)
 
 
 @app.command()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import shlex
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -12,7 +14,7 @@ from .agents import custom as custom_agents
 from .engine import Engine
 from .models.registry import model_registry
 from .config import PROVIDERS
-from .session import clean_name, delete_session, latest_session, list_sessions, session_title
+from .session import clean_name, delete_session, find_session, latest_session, list_sessions, session_info, session_title
 from .skills import skill_registry
 
 MODES = {"plan": "plan", "plano": "plan", "ask": "ask", "perguntar": "ask", "edits": "edits",
@@ -31,7 +33,7 @@ COMMANDS = {
     "/plan": "liga/desliga o modo plano (só lê e propõe)",
     "/auto": "liga/desliga a execução automática",
     "/new": "começa uma conversa nova",
-    "/resume": "retoma uma conversa salva",
+    "/resume": "retoma uma conversa (lista com busca; ou /resume <trecho do título | last>)",
     "/compact": "comprime o contexto: /compact [foco]",
     "/context": "mostra quanto da janela de contexto está em uso",
     "/undo": "desfaz o último pedido (arquivos e conversa)",
@@ -124,8 +126,15 @@ def handle(engine: Engine, line: str) -> Outcome:
         if command == "/resume":
             if not rest:
                 return Outcome("pick", arg="session")
-            engine.load(clean_name(rest))
-            return Outcome("reset", f"Sessão `{clean_name(rest)}` carregada.")
+            name = find_session(rest)
+            if not name:
+                return Outcome("error", f"Nenhuma conversa corresponde a `{rest}`. Use /resume para escolher.")
+            engine.load(name)
+            info = session_info(name)
+            note = f"Conversa retomada: {info['title'][:50]} ({info['turns']} pedido(s), {info['ago']})."
+            if info["cwd"] and info["cwd"] != os.getcwd():
+                note += f" Atenção: foi feita em {info['cwd']}."
+            return Outcome("reset", note)
         if command == "/provider":
             if not rest:
                 return Outcome("pick", arg="provider")

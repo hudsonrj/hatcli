@@ -26,9 +26,9 @@ from ..engine import Engine, Events
 from ..models.registry import model_registry
 from ..provider import ProviderError
 from ..security import Permissions
-from ..session import list_sessions, session_title
+from ..session import list_infos, list_sessions, session_title
 from ..skills import skill_registry
-from .screens import Permission, Picker
+from .screens import Permission, Picker, SessionPicker
 from .widgets import AssistantMessage, Notice, PlanCard, Prompt, ToolCard, UserMessage, file_matches
 
 DARK = Theme(
@@ -448,8 +448,12 @@ class HatTUIApp(App):
     # ------------------------------------------------------------ seletores
     def open_picker(self, kind: str) -> None:
         if kind == "session":
-            items = [(n, session_title(n)) for n in list_sessions()[:50]]
-            self._pick("Retomar conversa", items, "/session usar ")
+            infos = list_infos()[:200]
+            if not infos:
+                self.notify("Nenhuma conversa salva ainda.")
+                return
+            self.push_screen(SessionPicker(infos, os.getcwd()),
+                             lambda value: value and self.run_command("/resume " + value))
         elif kind == "expert":
             items = [(m.name, m.description) for m in model_registry.list()] + [("off", "sem especialista")]
             self._pick("Especialistas", items, "/expert ")

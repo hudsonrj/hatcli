@@ -57,6 +57,54 @@ def session_title(name: str) -> str:
     return ""
 
 
+def ago(timestamp: float) -> str:
+    secs = max(0, int(datetime.now().timestamp() - timestamp))
+    for size, unit in ((86400 * 30, "mês"), (86400 * 7, "sem"), (86400, "d"), (3600, "h"), (60, "min")):
+        if secs >= size:
+            n = secs // size
+            return f"{n} {'meses' if unit == 'mês' and n > 1 else unit} atrás"
+    return "agora há pouco"
+
+
+def session_info(name: str) -> dict:
+    """Resumo para listas: título, pasta, nº de mensagens do usuário e quando mudou."""
+    data = load_data(name)
+    try:
+        mtime = _path(name).stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    users = sum(1 for m in data.get("messages", []) if m.get("role") == "user")
+    return {"name": name, "title": session_title(name) or "(sem título)",
+            "cwd": data.get("meta", {}).get("cwd", ""), "turns": users, "mtime": mtime, "ago": ago(mtime)}
+
+
+def list_infos(folder: str | None = None) -> list[dict]:
+    """Conversas com conteúdo, mais recentes primeiro; folder filtra pela pasta."""
+    infos = [session_info(n) for n in list_sessions()]
+    infos = [i for i in infos if i["turns"]]
+    return [i for i in infos if i["cwd"] == folder] if folder else infos
+
+
+def find_session(query: str, folder: str | None = None) -> str:
+    """Nome exato, número da lista, prefixo, trecho do título ('last' = a mais recente)."""
+    q = query.strip().lower()
+    folder = folder or os.getcwd()
+    here = list_infos(folder)
+    everywhere = list_infos()
+    if q in ("last", "ultima", "última", "recente"):
+        return (here or everywhere or [{"name": ""}])[0]["name"]
+    if q.isdigit() and 1 <= int(q) <= len(here):
+        return here[int(q) - 1]["name"]
+    for pool in (here, everywhere):
+        for i in pool:
+            if i["name"].lower() == q:
+                return i["name"]
+        for i in pool:
+            if i["name"].lower().startswith(q) or q in i["title"].lower():
+                return i["name"]
+    return ""
+
+
 def latest_session(folder: str | None = None) -> str:
     """A conversa mais recente desta pasta."""
     folder = folder or os.getcwd()
