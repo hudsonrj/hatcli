@@ -332,6 +332,7 @@ def test_graph_filters_ads_and_uses_external_cache(tmp_path, monkeypatch):
 
 
 def test_graph_missing_binary_is_explained(monkeypatch, tmp_path):
+    monkeypatch.setattr(graph, "TOOLS", tmp_path / "sem-tools")
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("HATCLI_GRAFT", raising=False)
     assert not graph.available()

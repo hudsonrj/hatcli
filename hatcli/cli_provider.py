@@ -28,6 +28,11 @@ def _transcript(messages) -> tuple[str, str]:
     return system[:SYSTEM_LIMIT], "\n\n".join(lines)[-SYSTEM_LIMIT:]
 
 
+NO_TOOLS = ("\n\nIMPORTANTE: neste provedor você NÃO tem ferramentas (não lê arquivos nem roda comandos). "
+            "Nunca escreva chamadas de ferramenta. Responda só com texto; se precisar de um arquivo, "
+            "peça ao usuário para colar o conteúdo.")
+
+
 class CliProvider(BaseProvider):
     binary = ""
     login_hint = ""
@@ -73,8 +78,7 @@ class ClaudeCliProvider(CliProvider):
 
     def _command(self, system: str):
         cmd = ["claude", "-p", "--output-format", "text", "--tools", "", "--model", self.model]
-        if system:
-            cmd += ["--system-prompt", system]
+        cmd += ["--system-prompt", (system or "Você é um assistente de programação.") + NO_TOOLS]
         return cmd, ""
 
     def _env(self) -> dict:
@@ -97,7 +101,7 @@ class CodexCliProvider(CliProvider):
         system, prompt = _transcript(messages)
         from .provider import LLMMessage
 
-        merged = [LLMMessage("user", f"{system}\n\n{prompt}".strip())]
+        merged = [LLMMessage("user", f"{system}{NO_TOOLS}\n\n{prompt}".strip())]
         return super().chat(merged, tools, on_text, on_thinking)
 
     def _env(self) -> dict:
