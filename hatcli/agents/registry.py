@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Optional
 
 from .base import Agent, AgentResult
@@ -20,6 +21,19 @@ class AgentRegistry:
 
     def list(self) -> list[Agent]:
         return list(self._agents.values())
+
+    def search(self, query: str, limit: int = 8) -> list[Agent]:
+        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+        scored = []
+        for agent in self._agents.values():
+            if agent.fn is not None:
+                continue  # só agentes de prompt servem de especialista
+            name, desc = agent.name.lower(), (agent.description or "").lower()
+            score = sum(3 for w in words if w in name) + sum(1 for w in words if w in desc)
+            if score:
+                scored.append((score, agent))
+        scored.sort(key=lambda item: (-item[0], item[1].name))
+        return [a for _, a in scored[:limit]]
 
     def run(self, name: str, message: str) -> AgentResult:
         agent = self.get(name)

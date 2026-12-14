@@ -28,7 +28,7 @@ from .tools import NATIVE_TOOLS, TOOL_DEFS, execute_tool
 MAX_STEPS = int(os.getenv("HATCLI_MAX_STEPS", "60") or 60)
 CHANGING_TOOLS = {"run_shell", "write_file", "edit_file"}
 READ_ONLY = {"read_file", "list_files", "grep_files", "code_search", "code_outline",
-             "code_callers", "code_map", "use_skill", "find_skills"}
+             "code_callers", "code_map", "use_skill", "find_skills", "find_agents"}
 PLAN_PROMPT = ("MODO PLANO: investigue com as ferramentas de leitura. Se o pedido for para criar ou mudar algo, "
                "entregue um plano numerado (arquivos, mudanças, riscos e como verificar) e termine perguntando se "
                "pode executar. Se for só uma pergunta ou consulta, responda direto, sem formato de plano. "
@@ -59,7 +59,9 @@ AGENT_TOOLS = [
 SPAWN_TOOL = _spec(
     "spawn_agents", "Investiga tarefas independentes em paralelo, cada uma num subagente com contexto "
     "limpo e só leitura; devolve os resumos.", ["tasks"],
-    tasks={**_LIST, "description": "Uma instrução completa por subagente (até 6)"})
+    tasks={**_LIST, "description": "Uma instrução completa por subagente (até 6)"},
+    agents={**_LIST, "description": "Opcional: especialista de cada tarefa (nomes de find_agents), na mesma "
+                                    "ordem; use \"\" para um subagente genérico"})
 
 
 class Events:
@@ -190,6 +192,11 @@ class Engine:
         parts.append(work_style())
         if graph.available():
             parts.append(GRAPH_STYLE)
+        specialists = sum(1 for a in agent_registry.list() if a.fn is None)
+        if specialists > 8 and not self.subagent:
+            parts.append(f"--- Especialistas ---\nHá {specialists} agentes especialistas (revisão, segurança, arquitetura, "
+                         "linguagens, bancos…). Para uma parte especializada do trabalho, busque com find_agents(query) e "
+                         "delegue com spawn_agents(tasks=[...], agents=[nome]); eles investigam em paralelo, só leitura.")
         name, instructions = context_manager.project_instructions()
         if instructions:
             parts.append(f"--- Instruções do projeto ({name}) ---\n{instructions}")
@@ -279,6 +286,9 @@ class Engine:
         if agent_skills.discover():
             defs.append(_spec("use_skill", "Carrega as instruções de uma skill instalada.", ["name"],
                               name="Nome da skill", file="Arquivo da skill (opcional)"))
+        if not self.subagent and len(agent_registry.list()) > 8:
+            defs.append(_spec("find_agents", "Busca agentes especialistas por palavras-chave (nome e descrição).",
+                              ["query"], query="Ex.: 'revisão de segurança', 'banco de dados', 'acessibilidade'"))
         if any(s.origin == "ecc" for s in agent_skills.discover().values()):
             defs.append(_spec("find_skills", "Busca skills por palavras-chave (nome e descrição).", ["query"],
                               query="Palavras-chave, ex.: 'testes python', 'segurança api', 'docker'"))
@@ -388,12 +398,21 @@ class Engine:
         events.plan(todos)
         return "Plano atualizado."
 
-    def run_parallel(self, tasks: list[str], events: Optional[Events] = None) -> str:
-        """Subagentes só de leitura, cada um com contexto limpo."""
+    def run_parallel(self, tasks: list[str], events: Optional[Events] = None,
+                     specialists: Optional[list[str]] = None) -> str:
+        """Subagentes só de leitura, cada um com contexto limpo (e, se pedido, com um especialista)."""
         events = events or Events()
-        tasks = [t for t in (str(x).strip() for x in tasks) if t][:6]
-        if not tasks:
+        specialists = [str(x or "").strip() for x in (specialists or [])]
+        pairs = [(str(x).strip(), specialists[i] if i < len(specialists) else "") for i, x in enumerate(tasks)]
+        pairs = [(t, who) for t, who in pairs if t][:6]
+        if not pairs:
             return "ERRO: nenhuma tarefa"
+        for _, who in pairs:
+            found = agent_registry.get(who) if who else None
+            if who and (not found or found.fn is not None):
+                return f"ERRO: especialista desconhecido '{who}'. Use find_agents para ver os nomes."
+        tasks = [t for t, _ in pairs]
+        roles = [who for _, who in pairs]
         agents = []
         for _ in tasks:
             provider = self.provider_factory()
@@ -402,19 +421,22 @@ class Engine:
                                  autosave=False, subagent=True))
 
         def work(pair) -> str:
-            number, (agent, task) = pair
+            number, (agent, task, who) = pair
             try:
-                answer = agent.ask(task + "\n\nResponda com um resumo objetivo, citando arquivos e linhas.")
+                role = f"Atue assim nesta resposta:\n{agent_registry.get(who).system_prompt}" if who else ""
+                answer = agent.ask(task + "\n\nResponda com um resumo objetivo, citando arquivos e linhas.",
+                                   instructions=role)
             except Exception as exc:
                 answer = f"ERRO: {exc}"
-            events.notice(f"subagente {number} terminou")
-            return f"### Subagente {number}: {task[:100]}\n{answer[:6000]}"
+            events.notice(f"subagente {number}{' (' + who + ')' if who else ''} terminou")
+            label = f" ({who})" if who else ""
+            return f"### Subagente {number}{label}: {task[:100]}\n{answer[:6000]}"
 
         events.notice(f"{len(tasks)} subagentes em paralelo")
         workers = max(1, int(os.getenv("HATCLI_PARALLEL", "3") or 3))
         cancel = self.cancel
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(work, p) for p in enumerate(zip(agents, tasks), 1)]
+            futures = [pool.submit(work, p) for p in enumerate(zip(agents, tasks, roles), 1)]
             while not all(f.done() for f in futures):
                 if cancel.is_set():
                     for agent in agents:
@@ -442,7 +464,14 @@ class Engine:
                 output = agent_skills.load(str(args.get("name", "")), str(args.get("file") or ""))
             elif name == "spawn_agents":
                 tasks = args.get("tasks") or []
-                output = self.run_parallel([tasks] if isinstance(tasks, str) else tasks, events)
+                who = args.get("agents") or []
+                output = self.run_parallel([tasks] if isinstance(tasks, str) else tasks, events,
+                                           [who] if isinstance(who, str) else who)
+            elif name == "find_agents":
+                found = agent_registry.search(str(args.get("query", "")))
+                output = ("Especialistas (use em spawn_agents com agents=[nome]):\n" + "\n".join(
+                    f"- {a.name}: {(a.description or '')[:170]}" for a in found)) if found else \
+                    f"Nenhum especialista combina com '{args.get('query', '')}'."
             elif name == "code_search":
                 output = graph.code_search(str(args.get("query", "")))
                 self.graph_calls += 1

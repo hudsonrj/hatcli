@@ -232,10 +232,9 @@ app.add_typer(model_app, name="model")
 def skill_list() -> None:
     """Lista as skills."""
     _table("Skills", ["Nome", "Descrição"], [(s.name, s.description) for s in skill_registry.list()])
-    found = agent_skills.discover().values()
-    own = sum(1 for s in found if s.origin != "ecc")
-    console.print(f"[dim]Skills SKILL.md: {own} suas e {len(found) - own} do pacote ECC. "
-                  "Busque com `hatcli skill search <texto>`.[/]")
+    found = list(agent_skills.discover().values())
+    _table(f"Skills SKILL.md ({len(found)})", ["Nome", "Origem", "Descrição"],
+           [(s.name, s.origin, s.description[:90]) for s in found])
 
 
 @skill_app.command("search")

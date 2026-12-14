@@ -598,7 +598,7 @@ def test_ecc_agents_loaded_read_only_when_tools_have_no_write(isolated):
     assert agent_registry.get("coder") and not getattr(agent_registry.get("coder"), "custom", False)
 
 
-def test_skill_search_cli_and_listing_are_compact(isolated):
+def test_skill_search_cli_and_listing_shows_all(isolated):
     from typer.testing import CliRunner
 
     from hatcli.cli import app
@@ -606,7 +606,7 @@ def test_skill_search_cli_and_listing_are_compact(isolated):
     out = CliRunner().invoke(app, ["skill", "search", "accessibility wcag"]).output
     assert "accessibility" in out and "ecc" in out
     listed = commands._listing("skills")
-    assert "pacote ECC" in listed and listed.count("\n") < 60      # não despeja 328 linhas
+    assert "(ecc)" in listed and listed.count("\n") >= 328          # lista TODAS, inclusive as do pacote
 
 
 def test_find_skills_allowed_in_plan_mode(isolated):
@@ -615,3 +615,25 @@ def test_find_skills_allowed_in_plan_mode(isolated):
     engine.ask("procure uma skill de acessibilidade")
     tool = next(m for m in engine.messages if m.role == "tool")
     assert "accessibility" in tool.content and "Modo plano" not in tool.content
+
+
+def test_find_agents_and_named_subagents(isolated, monkeypatch):
+    custom_agents.load()
+    found = agent_registry.search("accessibility wcag")
+    assert found and "a11y" in found[0].name
+    # o modelo busca e delega a um especialista, que roda em modo plano (só leitura)
+    fake = Fake(
+        LLMResponse("", [{"id": "c1", "name": "find_agents", "arguments": {"query": "accessibility"}}]),
+        LLMResponse("", [{"id": "c2", "name": "spawn_agents",
+                          "arguments": {"tasks": ["audite a tela de login"], "agents": ["a11y-architect"]}}]),
+        "resposta final")
+    engine = Engine(provider=fake, permissions=Permissions("plan"), autosave=False)
+    monkeypatch.setattr(engine, "provider_factory", lambda: Fake("achado do especialista"))
+    engine.ask("revise a acessibilidade")
+    tools = [m.content for m in engine.messages if m.role == "tool"]
+    assert "a11y-architect" in tools[0]
+    assert "Subagente 1 (a11y-architect)" in tools[1] and "achado do especialista" in tools[1]
+    names = [d["name"] for d in engine.tool_defs()]
+    assert "find_agents" in names and "Especialistas" in engine.messages[0].content
+    # nome inexistente é recusado com orientação
+    assert "ERRO: especialista desconhecido" in engine.run_parallel(["x"], None, ["nao-existe"])

@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 
 Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
 
-Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.3 sh`.
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.3.4 sh`.
 
 **Alternativas**
 
@@ -116,8 +116,10 @@ Importar não executa nada, e `allowed-tools` é ignorado: skill nenhuma se auto
 **Pacote ECC incluído.** A hatcli já vem com os 72 agentes e as 328 skills do
 [Everything Claude Code](https://github.com/affaan-m/ecc) (MIT, copiados sem alteração; veja `hatcli/data/ecc/NOTICE.md`).
 As skills não entram no prompt (seriam milhares de tokens): o modelo as encontra com a ferramenta `find_skills` e carrega
-a escolhida com `use_skill`. No terminal: `hatcli skill search <texto>`. Agentes do ECC sem `Write`/`Edit`/`Bash` em `tools:`
-rodam só em leitura (modo plano). As suas skills e agentes com o mesmo nome têm prioridade; `HATCLI_ECC=0` desliga o pacote.
+a escolhida com `use_skill`. No terminal: `hatcli skill search <texto>`. O modelo também delega aos 72 agentes sozinho: busca
+com `find_agents` e chama `spawn_agents(tasks=[...], agents=[nome])`, e os especialistas investigam em paralelo, só leitura
+(você os chama à mão com `/agent <nome> <pedido>`). `/list skills` e `hatcli skill list` mostram todas as skills.
+Agentes do ECC sem `Write`/`Edit`/`Bash` em `tools:` rodam só em leitura (modo plano). As suas skills e agentes com o mesmo nome têm prioridade; `HATCLI_ECC=0` desliga o pacote.
 
 ## Provedores
 

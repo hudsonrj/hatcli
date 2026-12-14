@@ -79,12 +79,7 @@ def _listing(what: str) -> str:
         rows = [f"- **{a.name}** — {a.description}" for a in agent_registry.list()]
     elif what == "skills":
         rows = [f"- **{s.name}** — {s.description}" for s in skill_registry.list()]
-        found = list(agent_skills.discover().values())
-        rows += [f"- **{s.name}** ({s.origin}) — {s.description[:100]}" for s in found if s.origin != "ecc"]
-        bundled = len(found) - sum(1 for s in found if s.origin != "ecc")
-        if bundled:
-            rows.append(f"- **+{bundled} skills do pacote ECC** — o modelo as encontra com `find_skills`; "
-                        "no terminal: `hatcli skill search <texto>`")
+        rows += [f"- **{s.name}** ({s.origin}) — {s.description[:100]}" for s in agent_skills.discover().values()]
     elif what == "routines":
         rows = [f"- **{r.name}** [{r.mode}] — {r.description}" for r in routines.discover().values()]
     elif what == "experts":
