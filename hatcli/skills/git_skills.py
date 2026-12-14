@@ -62,10 +62,10 @@ def git_commit(args: str) -> str:
 
 
 # Registra as skills de Git
-skill_registry.register("git_status", "Mostra o estado atual do repositório Git.", git_status)
-skill_registry.register("git_log", "Mostra o histórico de commits recentes.", git_log)
-skill_registry.register("git_diff", "Mostra as diferenças não commitadas (diff).", git_diff)
-skill_registry.register("git_branch", "Lista as branches locais do repositório.", git_branch)
+skill_registry.register("git_status", "Mostra o estado atual do repositório Git.", git_status, safe=True)
+skill_registry.register("git_log", "Mostra o histórico de commits recentes.", git_log, safe=True)
+skill_registry.register("git_diff", "Mostra as diferenças não commitadas (diff).", git_diff, safe=True)
+skill_registry.register("git_branch", "Lista as branches locais do repositório.", git_branch, safe=True)
 skill_registry.register("git_commit", "Faz commit com a mensagem informada.", git_commit)
 
 # Garante que este módulo seja importado para registrar as skills

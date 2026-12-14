@@ -1,72 +1,69 @@
-"""Registro e gerenciamento de modelos customizados."""
+"""Registro de modelos customizados.
+
+Lê os modelos que vêm no pacote e os do usuário (~/.hatcli/models), que têm
+prioridade. Tudo o que é gravado vai para a pasta do usuário.
+"""
 
 from __future__ import annotations
 
-import json
+import re
+from datetime import datetime
 from pathlib import Path
-from typing import Optional, List
+from typing import List, Optional
 
-from .base import ModelConfig, CustomModel
+from .. import paths
+from .base import CustomModel, ModelConfig
 
-MODELS_DIR = Path("models_custom")
-RAG_DIR = Path("models_custom/rag")
+
+def check_name(name: str) -> str:
+    if not re.fullmatch(r"[\w][\w.-]{0,63}", name or ""):
+        raise ValueError(f"Nome de modelo inválido: {name!r} (use letras, números, '-', '_' ou '.')")
+    return name
 
 
 class ModelRegistry:
-    """Gerencia modelos customizados salvos em disco."""
+    def _dirs(self) -> list[Path]:
+        return [paths.BUNDLED_MODELS, paths.models_dir()]
 
-    def __init__(self, models_dir: Path = MODELS_DIR, rag_dir: Path = RAG_DIR) -> None:
-        self.models_dir = models_dir
-        self.rag_dir = rag_dir
-        self.models_dir.mkdir(parents=True, exist_ok=True)
-        self.rag_dir.mkdir(parents=True, exist_ok=True)
-        self._cache: dict[str, CustomModel] = {}
-        self._load_all()
-
-    def _load_all(self) -> None:
-        """Carrega todos os modelos salvos em memória."""
-        self._cache.clear()
-        if not self.models_dir.exists():
-            return
-        for arquivo in sorted(self.models_dir.glob("*.json")):
-            try:
-                config = ModelConfig.load_from_file(arquivo)
-                self._cache[config.name] = CustomModel(config)
-            except Exception as exc:  # pragma: no cover
-                print(f"[hatcli] Aviso: falha ao carregar modelo '{arquivo.name}': {exc}")
+    def _load(self) -> dict[str, CustomModel]:
+        found: dict[str, CustomModel] = {}
+        for folder in self._dirs():
+            for file in sorted(folder.glob("*.json")):
+                try:
+                    config = ModelConfig.load_from_file(file)
+                except Exception as exc:
+                    print(f"[hatcli] Aviso: modelo ignorado '{file.name}': {exc}")
+                    continue
+                found[config.name] = CustomModel(config)
+        return found
 
     def register(self, config: ModelConfig) -> None:
-        """Registra/salva um modelo."""
-        config.updated_at = datetime_now()
-        config.save_to_file(self.models_dir / f"{config.name}.json")
-        self._cache[config.name] = CustomModel(config)
+        check_name(config.name)
+        config.updated_at = datetime.now().isoformat()
+        config.save_to_file(paths.models_dir() / f"{config.name}.json")
 
     def get(self, name: str) -> Optional[CustomModel]:
-        """Retorna um modelo pelo nome."""
-        return self._cache.get(name)
+        return self._load().get(name)
 
     def list(self) -> List[CustomModel]:
-        """Lista todos os modelos."""
-        return list(self._cache.values())
-
-    def delete(self, name: str) -> bool:
-        """Deleta um modelo."""
-        arquivo = self.models_dir / f"{name}.json"
-        if arquivo.exists():
-            arquivo.unlink()
-            self._cache.pop(name, None)
-            return True
-        return False
+        return list(self._load().values())
 
     def exists(self, name: str) -> bool:
-        return name in self._cache
+        return name in self._load()
+
+    def is_bundled(self, name: str) -> bool:
+        return not (paths.models_dir() / f"{name}.json").exists() and (
+            paths.BUNDLED_MODELS / f"{name}.json"
+        ).exists()
+
+    def delete(self, name: str) -> bool:
+        """Apaga apenas modelos do usuário."""
+        file = paths.models_dir() / f"{check_name(name)}.json"
+        if not file.exists():
+            return False
+        file.unlink()
+        (paths.models_dir() / "rag" / f"{name}.json").unlink(missing_ok=True)
+        return True
 
 
-def datetime_now() -> str:
-    from datetime import datetime
-
-    return datetime.now().isoformat()
-
-
-# Instância global
 model_registry = ModelRegistry()

@@ -1,13 +1,15 @@
-"""Validação de segurança para comandos executados pela hatcli.
+"""Segurança: lista de bloqueio + confirmação antes de ações que alteram algo.
 
-Bloqueia comandos perigosos que podem danificar o sistema ou expor dados
-sensiveis. É possivel adicionar regras personalizadas.
+A lista de bloqueio pega acidentes óbvios, mas qualquer lista assim pode ser
+contornada. A proteção real é a confirmação do usuário (Permissions).
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
 
 
 @dataclass
@@ -19,42 +21,93 @@ class SecurityRule:
     def __post_init__(self) -> None:
         self.regex = re.compile(self.pattern, re.IGNORECASE)
 
-    def matches(self, command: str) -> bool:
-        return bool(self.regex.search(command))
+
+# rm com -r em qualquer ordem/forma, apontando para /, ~ ou $HOME inteiros
+_RM_ROOT = (
+    r"\brm\b(?=[^;&|\n]*\s(?:-[a-z]*r[a-z]*|--recursive)\b)[^;&|\n]*\s"
+    r"[\"']?(?:/|~|\$HOME|\$\{HOME\})(?:/?\*|/)?[\"']?(?:/\*?)?(?=\s|$|;|&|\|)"
+)
+_RM_SYSTEM = (
+    r"\brm\b(?=[^;&|\n]*\s(?:-[a-z]*r[a-z]*|--recursive)\b)[^;&|\n]*\s"
+    r"/(?:bin|boot|dev|etc|home|lib|lib64|proc|root|sbin|sys|usr|var)/?\*?(?=\s|$|;|&|\|)"
+)
 
 
 class SecurityPolicy:
-    """Politica de seguranca. Comandos que casam com qualquer regra sao bloqueados."""
-
     def __init__(self) -> None:
         self.rules: list[SecurityRule] = []
-        self._default_rules()
-
-    def _default_rules(self) -> None:
-        self.add_rule(r"\brm\s+(-rf|-fr)\s+/", "rm -rf na raiz do sistema")
-        self.add_rule(r"\brm\s+(-rf|-fr)\s+~", "rm -rf no home do usuario")
-        self.add_rule(r":\s*\{\s*:\s*\}\s*\(\s*\)\s*&\s*", "fork bomb (:(){ :|:& };:)")
-        self.add_rule(r"\bmkfs\b", "formatacao de disco (mkfs)")
-        self.add_rule(r"\bdd\s+.*\bof=\s*/dev/", "escrita direta em dispositivo (dd of=/dev/)")
-        self.add_rule(r"\bchmod\s+(-R)?\s+777\s+/", "permissao 777 recursiva na raiz")
-        self.add_rule(r">\s*/dev/(sda|hda|vda|nvme)", "redirecionamento direto para disco")
-        self.add_rule(r"\bshutdown\b|\breboot\b|\bhalt\b|\bpoweroff\b", "desligamento/reinicio do sistema")
-        self.add_rule(r"\bcurl\s.*\|\s*bash\b|\bcurl\s.*\|\s*sh\b|\bwget\s.*\|\s*bash\b", "pipe remoto para shell")
+        for pattern, reason in (
+            (_RM_ROOT, "remoção recursiva da raiz ou do home"),
+            (_RM_SYSTEM, "remoção recursiva de pasta do sistema"),
+            (r":\s*\(\s*\)\s*\{[^}]*\|[^}]*&[^}]*\}", "fork bomb"),
+            (r"\bmkfs(\.\w+)?\b", "formatação de disco (mkfs)"),
+            (r"\bdd\b[^;&|\n]*\bof=\s*/dev/(?!null)", "escrita direta em dispositivo"),
+            (r">\s*/dev/(sd|hd|vd|nvme)", "redirecionamento direto para disco"),
+            (r"\bchmod\b[^;&|\n]*(-R|--recursive)[^;&|\n]*\b777\s+/(?=\s|$)", "chmod 777 recursivo na raiz"),
+            (r"(^|[;&|]\s*|\bsudo\s+)(shutdown|reboot|halt|poweroff)\b", "desligamento/reinício do sistema"),
+            (r"\b(curl|wget)\b[^;\n]*\|\s*(sudo\s+(-\S+\s+)*)?(ba|z|da)?sh\b", "pipe remoto para shell"),
+        ):
+            self.add_rule(pattern, reason)
 
     def add_rule(self, pattern: str, reason: str) -> None:
         self.rules.append(SecurityRule(pattern, reason))
 
-    def check(self, command: str) -> tuple[bool, str | None]:
-        """Retorna (bloqueado, motivo) se o comando for inseguro."""
+    def check(self, command: str) -> tuple[bool, Optional[str]]:
         for rule in self.rules:
-            if rule.matches(command):
+            if rule.regex.search(command):
                 return True, rule.reason
         return False, None
 
     def is_safe(self, command: str) -> bool:
-        blocked, _ = self.check(command)
-        return not blocked
+        return not self.check(command)[0]
 
 
-# Instancia global
 security_policy = SecurityPolicy()
+
+
+def is_sensitive_path(path: str) -> bool:
+    """Arquivos fora do projeto ou que costumam guardar segredos."""
+    p = Path(path).expanduser()
+    name = p.name.lower()
+    if name.startswith(".env") and name != ".env.example":
+        return True
+    if name in {"id_rsa", "id_ed25519", "credentials", ".netrc", ".npmrc", ".pypirc"}:
+        return True
+    try:
+        p.resolve().relative_to(Path.cwd().resolve())
+    except (ValueError, OSError):
+        return True
+    return False
+
+
+# confirm(nome, resumo) -> "yes" | "always" | "no"
+Confirm = Callable[[str, str], str]
+
+
+class Permissions:
+    """mode: 'ask' (pergunta), 'auto' (aprova tudo), 'readonly' (nega alterações)."""
+
+    def __init__(self, mode: str = "ask", confirm: Optional[Confirm] = None) -> None:
+        self.mode = mode
+        self.confirm = confirm
+        self.always: set[str] = set()
+
+    RANK = {"readonly": 0, "plan": 0, "ask": 1, "edits": 2, "auto": 3}
+
+    def restrict(self, requested: str) -> str:
+        """O modo efetivo para um agente/rotina: pode ser mais restrito, nunca mais solto."""
+        if not requested or self.RANK.get(requested, 99) > self.RANK.get(self.mode, 0):
+            return self.mode
+        return requested
+
+    def allow(self, name: str, summary: str, once_only: bool = False) -> bool:
+        if self.mode == "auto":
+            return True
+        if self.mode in ("readonly", "plan") or self.confirm is None:
+            return False
+        if name in self.always and not once_only:
+            return True
+        answer = self.confirm(name, summary)
+        if answer == "always":
+            self.always.add(name)
+        return answer in ("yes", "always")

@@ -1,23 +1,29 @@
-"""Sistema RAG (Retrieval-Augmented Generation) leve para modelos customizados.
-
-Indexa documentos em chunks e busca os mais relevantes para injetar
-no contexto antes de gerar a resposta. Não depende de embeddings externos —
-usa similaridade simples por sobreposição de termos, funcionando offline.
-"""
+"""RAG leve: chunks + pontuação BM25, sem embeddings e sem rede."""
 
 from __future__ import annotations
 
-import re
-import os
+import json
 import math
-from dataclasses import dataclass, field
+import re
+import unicodedata
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List, Optional
+
+from .. import paths
+
+TEXT_SUFFIXES = {
+    ".md", ".txt", ".rst", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".toml",
+    ".html", ".css", ".csv", ".sql", ".sh", ".java", ".go", ".rs", ".c", ".h", ".pdf",
+}
+STOPWORDS = set(
+    "que para com uma dos das por como mais mas foi ser sao esta este essa esse isso nos nas aos "
+    "pela pelo sobre entre quando qual quais the and for with that this from are".split()
+)
 
 
 @dataclass
 class DocumentChunk:
-    """Um pedaço de documento indexado."""
     id: str
     content: str
     source: str
@@ -25,215 +31,171 @@ class DocumentChunk:
     metadata: dict = field(default_factory=dict)
 
 
-class LightRAG:
-    """RAG leve: indexa documentos e busca chunks relevantes por similaridade de texto."""
+def extract_text(path: Path) -> str:
+    data = path.read_bytes()
+    if data[:5] == b"%PDF-":
+        from pypdf import PdfReader
 
-    def __init__(self, name: str, chunk_size: int = 500, chunk_overlap: int = 50) -> None:
+        return "\n".join(page.extract_text() or "" for page in PdfReader(path).pages)
+    if b"\x00" in data[:4096]:
+        raise ValueError(f"arquivo binário não suportado: {path.name}")
+    return data.decode("utf-8", errors="ignore")
+
+
+class LightRAG:
+    def __init__(self, name: str, chunk_size: int = 180, chunk_overlap: int = 30) -> None:
         self.name = name
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
         self.chunks: List[DocumentChunk] = []
-        self._term_index: dict[str, list[int]] = {}  # termo -> indices de chunks
-        self._chunk_terms: list[dict[str, int]] = []  # indice -> {termo: frequencia}
+        self._terms: list[dict[str, int]] = []
+        self._df: dict[str, int] = {}
 
-    # ------------------------------------------------------------------ #
     def _tokenize(self, text: str) -> list[str]:
-        """Divide texto em termos (palavras) normalizados."""
-        text = text.lower()
-        text = re.sub(r"[^\w\sà-ÿ]", " ", text)  # mantém letras acentuadas
-        return [t for t in text.split() if len(t) > 2]
+        folded = unicodedata.normalize("NFKD", text.lower())
+        folded = "".join(c for c in folded if not unicodedata.combining(c))
+        return [t for t in re.findall(r"[a-z0-9_]+", folded) if len(t) > 2 and t not in STOPWORDS]
 
-    def _chunk_text(self, text: str, source: str, doc_id: str) -> List[DocumentChunk]:
-        """Divide um texto em chunks com sobreposição."""
+    def _split(self, text: str) -> list[str]:
         words = text.split()
-        chunks = []
-        i = 0
-        chunk_index = 0
-        while i < len(words):
-            chunk_words = words[i : i + self.chunk_size]
-            chunk_text = " ".join(chunk_words)
-            chunks.append(
-                DocumentChunk(
-                    id=f"{doc_id}_chunk_{chunk_index}",
-                    content=chunk_text,
-                    source=source,
-                    chunk_index=chunk_index,
-                )
-            )
-            chunk_index += 1
-            i += self.chunk_size - self.chunk_overlap
-            if i >= len(words):
+        step = max(1, self.chunk_size - self.chunk_overlap)
+        out = []
+        for i in range(0, len(words), step):
+            out.append(" ".join(words[i : i + self.chunk_size]))
+            if i + self.chunk_size >= len(words):
                 break
-        return chunks
+        return out
 
-    # ------------------------------------------------------------------ #
     def add_document(self, content: str, source: str, doc_id: Optional[str] = None) -> int:
-        """Adiciona um documento ao índice RAG. Retorna o número de chunks criados."""
-        if doc_id is None:
-            doc_id = source.replace("/", "_").replace(" ", "_")
-        novos_chunks = self._chunk_text(content, source, doc_id)
-        start_index = len(self.chunks)
-        for idx, chunk in enumerate(novos_chunks):
-            chunk.id = f"{doc_id}_chunk_{start_index + idx}"
-            self.chunks.append(chunk)
+        """Indexa um documento (substitui versão anterior da mesma fonte)."""
+        doc_id = doc_id or re.sub(r"\W+", "_", source)
+        self.chunks = [c for c in self.chunks if c.source != source]
+        parts = self._split(content)
+        self.chunks += [
+            DocumentChunk(f"{doc_id}_chunk_{i}", text, source, i) for i, text in enumerate(parts)
+        ]
         self._rebuild_index()
-        return len(novos_chunks)
+        return len(parts)
 
     def add_file(self, path: str) -> int:
-        """Adiciona um arquivo de texto ao índice RAG."""
         p = Path(path)
-        if not p.exists():
+        if not p.is_file():
             raise FileNotFoundError(f"Arquivo não encontrado: {path}")
-        content = p.read_text(encoding="utf-8", errors="ignore")
-        return self.add_document(content, source=str(p), doc_id=p.stem)
+        return self.add_document(extract_text(p), source=str(p), doc_id=p.stem)
 
     def add_directory(self, path: str, pattern: str = "*") -> int:
-        """Adiciona todos os arquivos de um diretório correspondentes ao padrão."""
-        total = 0
-        p = Path(path)
-        if not p.exists():
+        base = Path(path)
+        if not base.is_dir():
             raise FileNotFoundError(f"Diretório não encontrado: {path}")
-        for arquivo in p.rglob(pattern):
-            if arquivo.is_file():
-                try:
-                    total += self.add_file(str(arquivo))
-                except Exception:  # pragma: no cover
-                    continue
+        total = 0
+        for file in sorted(base.rglob(pattern)):
+            rel = file.relative_to(base).parts
+            if not file.is_file() or any(p.startswith(".") or p == "node_modules" for p in rel):
+                continue
+            if file.suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            try:
+                total += self.add_file(str(file))
+            except Exception as exc:
+                print(f"[hatcli] Aviso: '{file}' não indexado: {exc}")
         return total
 
     def _rebuild_index(self) -> None:
-        """Reconstrói o índice de termos invertido."""
-        self._term_index = {}
-        self._chunk_terms = []
-        for i, chunk in enumerate(self.chunks):
-            termos = self._tokenize(chunk.content)
+        self._terms, self._df = [], {}
+        for chunk in self.chunks:
             freq: dict[str, int] = {}
-            for t in termos:
+            for t in self._tokenize(chunk.content):
                 freq[t] = freq.get(t, 0) + 1
-            self._chunk_terms.append(freq)
+            self._terms.append(freq)
             for t in freq:
-                self._term_index.setdefault(t, []).append(i)
-
-    # ------------------------------------------------------------------ #
-    def _score_chunk(self, query_terms: list[str], chunk_index: int) -> float:
-        """Calcula similaridade simples entre consulta e chunk (overlap de termos)."""
-        if not self._chunk_terms:
-            return 0.0
-        chunk_freq = self._chunk_terms[chunk_index]
-        if not chunk_freq:
-            return 0.0
-        total_terms = sum(chunk_freq.values())
-        if total_terms == 0:
-            return 0.0
-
-        score = 0.0
-        for termo in query_terms:
-            if termo in chunk_freq:
-                # TF simples normalizado
-                tf = chunk_freq[termo] / total_terms
-                # IDF aproximado: termos raros valem mais
-                idf = math.log(len(self.chunks) / (1 + len(self._term_index.get(termo, []))))
-                score += tf * idf
-        return score
+                self._df[t] = self._df.get(t, 0) + 1
 
     def search(self, query: str, top_k: int = 5) -> List[DocumentChunk]:
-        """Busca os top_k chunks mais relevantes para a consulta."""
-        if not self.chunks:
+        terms = set(self._tokenize(query))
+        if not terms or not self.chunks:
             return []
+        n = len(self.chunks)
+        average = sum(sum(f.values()) for f in self._terms) / n or 1
+        scored = []
+        for i, freq in enumerate(self._terms):
+            length = sum(freq.values())
+            score = 0.0
+            for t in terms:
+                if tf := freq.get(t):
+                    idf = math.log(1 + (n - self._df[t] + 0.5) / (self._df[t] + 0.5))
+                    score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * length / average))
+            if score > 0:
+                scored.append((score, i))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        return [self.chunks[i] for _, i in scored[:top_k]]
 
-        query_terms = self._tokenize(query)
-        if not query_terms:
-            return []
-
-        # Candidatos: chunks que compartilham pelo menos um termo com a consulta
-        candidate_indices = set()
-        for termo in query_terms:
-            for idx in self._term_index.get(termo, []):
-                candidate_indices.add(idx)
-
-        if not candidate_indices:
-            return []
-
-        scored = [
-            (idx, self._score_chunk(query_terms, idx)) for idx in candidate_indices
-        ]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        top = [idx for idx, _ in scored[:top_k] if _ > 0]
-        return [self.chunks[idx] for idx in top]
-
-    def get_context(self, query: str, top_k: int = 5, max_chars: int = 3000) -> str:
-        """Retorna o contexto dos chunks mais relevantes como texto formatado."""
-        results = self.search(query, top_k=top_k)
-        if not results:
-            return ""
-
-        partes = []
+    def get_context(self, query: str, top_k: int = 5, max_chars: int = 6000) -> str:
+        parts: list[str] = []
         total = 0
-        for chunk in results:
-            trecho = f"\n[Fonte: {chunk.source}]\n{chunk.content}\n"
-            if total + len(trecho) > max_chars:
-                break
-            partes.append(trecho)
-            total += len(trecho)
+        for chunk in self.search(query, top_k):
+            piece = f"\n[Fonte: {chunk.source}]\n{chunk.content}\n"
+            room = max_chars - total
+            if len(piece) > room:
+                if parts:
+                    break
+                piece = piece[:room]  # nunca devolve vazio por causa de um chunk grande
+            parts.append(piece)
+            total += len(piece)
+        return "\n".join(parts)
 
-        return "\n".join(partes)
-
-    def save(self, path: str) -> None:
-        """Salva o índice RAG em arquivo JSON."""
-        import json
-
-        dados = {
+    def save(self, path: str | Path) -> None:
+        data = {
             "name": self.name,
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
-            "chunks": [
-                {
-                    "id": c.id,
-                    "content": c.content,
-                    "source": c.source,
-                    "chunk_index": c.chunk_index,
-                    "metadata": c.metadata,
-                }
-                for c in self.chunks
-            ],
+            "chunks": [asdict(c) for c in self.chunks],
         }
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+        Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     @classmethod
-    def load(cls, path: str) -> "LightRAG":
-        """Carrega um índice RAG salvo."""
-        import json
-
-        dados = json.loads(Path(path).read_text(encoding="utf-8"))
-        rag = cls(
-            name=dados.get("name", Path(path).stem),
-            chunk_size=dados.get("chunk_size", 500),
-            chunk_overlap=dados.get("chunk_overlap", 50),
-        )
-        for c in dados.get("chunks", []):
-            chunk = DocumentChunk(
-                id=c["id"],
-                content=c["content"],
-                source=c["source"],
-                chunk_index=c["chunk_index"],
-                metadata=c.get("metadata", {}),
-            )
-            rag.chunks.append(chunk)
+    def load(cls, path: str | Path) -> "LightRAG":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        rag = cls(data.get("name", Path(path).stem))
+        by_source: dict[str, list[dict]] = {}
+        for c in data.get("chunks", []):
+            by_source.setdefault(c["source"], []).append(c)
+        for source, chunks in by_source.items():
+            if any(len(c["content"].split()) > rag.chunk_size for c in chunks):
+                # índices antigos (chunks de 500 palavras): refaz no tamanho atual
+                words: list[str] = []
+                for c in sorted(chunks, key=lambda c: c["chunk_index"]):
+                    new = c["content"].split()
+                    words += new[data.get("chunk_overlap", 50) :] if words else new
+                rag.add_document(" ".join(words), source)
+            else:
+                rag.chunks += [DocumentChunk(**c) for c in chunks]
         rag._rebuild_index()
         return rag
 
 
-# Instâncias globais por nome de modelo
 _rag_instances: dict[str, LightRAG] = {}
 
 
+def rag_path(model_name: str) -> Path:
+    return paths.models_dir() / "rag" / f"{model_name}.json"
+
+
 def get_rag(model_name: str) -> Optional[LightRAG]:
-    return _rag_instances.get(model_name)
+    """Índice em memória, do usuário ou embutido no pacote."""
+    if model_name in _rag_instances:
+        return _rag_instances[model_name]
+    for file in (rag_path(model_name), paths.BUNDLED_MODELS / "rag" / f"{model_name}.json"):
+        if file.is_file():
+            _rag_instances[model_name] = LightRAG.load(file)
+            return _rag_instances[model_name]
+    return None
 
 
 def set_rag(model_name: str, rag: LightRAG) -> None:
+    """Guarda em memória e em disco."""
     _rag_instances[model_name] = rag
+    rag.save(rag_path(model_name))
 
 
 def remove_rag(model_name: str) -> None:

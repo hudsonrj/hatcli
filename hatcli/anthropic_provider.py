@@ -1,85 +1,96 @@
-"""Provedor da Anthropic (Claude)."""
+"""Claude (API Messages da Anthropic)."""
 
 from __future__ import annotations
 
-import httpx
-
-from .config import HatConfig
-from .provider import BaseProvider, LLMMessage, LLMResponse, LLMTool
+from .provider import BaseProvider, LLMMessage, LLMResponse, ProviderError, parse_arguments
 
 
 class AnthropicProvider(BaseProvider):
-    def __init__(self, config: HatConfig) -> None:
-        super().__init__(config)
-        self.api_key = config.anthropic_api_key
-        self.base_url = "https://api.anthropic.com/v1"
+    base_url = "https://api.anthropic.com/v1"
 
     def _headers(self) -> dict:
         return {
-            "x-api-key": self.api_key,
+            "x-api-key": self.config.anthropic_api_key or "",
             "anthropic-version": "2023-06-01",
             "Content-Type": "application/json",
         }
 
-    def _to_anthropic_messages(self, messages: list[LLMMessage]) -> tuple[str | None, list[dict]]:
-        system = None
+    @staticmethod
+    def _convert(messages: list[LLMMessage]) -> tuple[str, list[dict]]:
+        system: list[str] = []
         out: list[dict] = []
         for m in messages:
             if m.role == "system":
-                system = m.content
+                system.append(m.content)
                 continue
-            role = "assistant" if m.role == "assistant" else "user"
-            content = m.content
-            out.append({"role": role, "content": content})
-        return system, out
+            if m.role == "tool":
+                role = "user"
+                blocks = [{"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content}]
+            else:
+                role = m.role
+                blocks = [{"type": "text", "text": m.content}] if m.content else []
+                blocks += [
+                    {
+                        "type": "tool_use",
+                        "id": c["id"],
+                        "name": c["name"],
+                        "input": parse_arguments(c.get("arguments")),
+                    }
+                    for c in m.tool_calls
+                ]
+            if not blocks:
+                continue
+            # a API exige papéis alternados: resultados de ferramentas vão juntos
+            if out and out[-1]["role"] == role:
+                out[-1]["content"].extend(blocks)
+            else:
+                out.append({"role": role, "content": blocks})
+        return "\n\n".join(system), out
 
-    def chat(
-        self,
-        messages: list[LLMMessage],
-        tools: list[LLMTool] | None = None,
-        tool_choice: str = "auto",
-    ) -> LLMResponse:
-        system, msgs = self._to_anthropic_messages(messages)
+    def chat(self, messages, tools=None, on_text=None, on_thinking=None) -> LLMResponse:
+        system, converted = self._convert(messages)
+        # temperature fica de fora: modelos atuais da Anthropic podem recusá-la
         payload: dict = {
-            "model": self.config.model,
-            "max_tokens": self.config.max_tokens,
-            "temperature": self.config.temperature,
-            "messages": msgs,
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "messages": converted,
+            "stream": True,
         }
         if system:
             payload["system"] = system
         if tools:
             payload["tools"] = [
-                {
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.parameters,
-                }
-                for t in tools
+                {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools
             ]
-            payload["tool_choice"] = {"type": "auto"} if tool_choice == "auto" else {"type": "tool", "name": tool_choice}
 
-        with httpx.Client(timeout=120.0) as client:
-            resp = client.post(f"{self.base_url}/messages", headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        parts: list[str] = []
+        blocks: dict[int, dict] = {}
+        usage = {"input": 0, "output": 0}
+        with self._stream(f"{self.base_url}/messages", self._headers(), payload) as lines:
+            for event in self._sse(lines):
+                kind = event.get("type")
+                if kind == "error":
+                    raise ProviderError((event.get("error") or {}).get("message", "erro da Anthropic"))
+                if kind == "message_start":
+                    usage["input"] = ((event.get("message") or {}).get("usage") or {}).get("input_tokens", 0)
+                elif kind == "content_block_start" and event["content_block"].get("type") == "tool_use":
+                    block = event["content_block"]
+                    blocks[event["index"]] = {"id": block["id"], "name": block["name"], "arguments": ""}
+                elif kind == "content_block_delta":
+                    delta = event.get("delta") or {}
+                    if delta.get("type") == "text_delta":
+                        parts.append(delta["text"])
+                        if on_text:
+                            on_text(delta["text"])
+                    elif delta.get("type") == "input_json_delta":
+                        blocks[event["index"]]["arguments"] += delta.get("partial_json", "")
+                elif kind == "message_delta":
+                    usage["output"] = (event.get("usage") or {}).get("output_tokens", 0)
+        tool_calls = [
+            {**b, "arguments": parse_arguments(b["arguments"])} for _, b in sorted(blocks.items())
+        ]
+        return LLMResponse("".join(parts), tool_calls, usage)
 
-        content_parts = []
-        tool_calls = []
-        for block in data.get("content", []):
-            if block.get("type") == "text":
-                content_parts.append(block.get("text", ""))
-            elif block.get("type") == "tool_use":
-                tool_calls.append(
-                    {
-                        "id": block.get("id"),
-                        "name": block.get("name"),
-                        "arguments": block.get("input", {}),
-                    }
-                )
-
-        return LLMResponse(
-            content="".join(content_parts),
-            tool_calls=tool_calls,
-            raw=data,
-        )
+    def list_models(self) -> list[str]:
+        data = self._get_json(f"{self.base_url}/models", self._headers())
+        return sorted(m.get("id", "") for m in data.get("data", []))

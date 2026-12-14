@@ -1,9 +1,9 @@
-"""Classe base para Agentes da hatcli."""
+"""Classe base para Agentes."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 
 @dataclass
@@ -15,33 +15,26 @@ class AgentResult:
 
 
 class Agent:
-    """Um agente é um assistente especializado com:
+    """Assistente especializado.
 
-      - name: identificador único
-      - description: o que ele faz
-      - system_prompt: instruções de sistema que definem o comportamento
-      - fn: callable que recebe a mensagem do usuário e retorna AgentResult ou str
+    Sem `fn`, o agente roda no LLM usando seu system_prompt.
+    Com `fn` (plugins), a função responde diretamente.
     """
 
-    def __init__(
-        self,
-        name: str,
-        description: str,
-        system_prompt: str,
-        fn: Callable[[str], Any],
-    ) -> None:
+    def __init__(self, name: str, description: str, system_prompt: str,
+                 fn: Optional[Callable[[str], Any]] = None) -> None:
         self.name = name
         self.description = description
         self.system_prompt = system_prompt
         self.fn = fn
 
     def run(self, message: str) -> AgentResult:
+        if self.fn is None:
+            return AgentResult(ok=False, output="", error=f"O agente '{self.name}' precisa de um LLM.")
         try:
             result = self.fn(message)
-            if isinstance(result, AgentResult):
-                return result
-            if isinstance(result, str):
-                return AgentResult(ok=True, output=result)
-            return AgentResult(ok=True, output=str(result))
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             return AgentResult(ok=False, output="", error=str(exc))
+        if isinstance(result, AgentResult):
+            return result
+        return AgentResult(ok=True, output=str(result))

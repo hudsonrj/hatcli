@@ -1,8 +1,4 @@
-"""Processamento de contexto via @arquivo.
-
-Permite que o usuario inclua o conteúdo de arquivos na mensagem usando
-a notação @caminho/arquivo.ext. O conteúdo é injetado no contexto do LLM.
-"""
+"""Inclusão de arquivos na mensagem com @caminho."""
 
 from __future__ import annotations
 
@@ -11,7 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .tools import read_file
+MAX_FILE_CHARS = 100_000
+
+# só vale no início ou depois de espaço/parêntese: e-mails ficam de fora
+FILE_PATTERN = re.compile(r"(?<![^\s(\[\"'])@([^\s\"'()\[\]]+)")
 
 
 @dataclass
@@ -21,47 +20,34 @@ class ContextReference:
     error: Optional[str] = None
 
 
-FILE_PATTERN = re.compile(r"@([^\s]+)")
-
-
-def extract_references(message: str) -> list[ContextReference]:
-    """Encontra todas as referencias @arquivo na mensagem."""
-    refs: list[ContextReference] = []
-    for match in FILE_PATTERN.finditer(message):
-        path = match.group(1)
-        # Remove pontuacao final que nao faz parte do caminho
-        path = path.rstrip(".,;:)]")
-        ref = _load_reference(path)
-        refs.append(ref)
-    return refs
-
-
-def _load_reference(path: str) -> ContextReference:
-    try:
-        p = Path(path)
-        if not p.exists():
-            return ContextReference(path=path, content="", error=f"Arquivo não encontrado: {path}")
-        if not p.is_file():
-            return ContextReference(path=path, content="", error=f"Não é um arquivo: {path}")
-        content = p.read_text(encoding="utf-8", errors="ignore")
-        return ContextReference(path=path, content=content)
-    except Exception as exc:  # pragma: no cover
-        return ContextReference(path=path, content="", error=str(exc))
+def _looks_like_path(text: str) -> bool:
+    return "/" in text or bool(re.search(r"\.\w{1,8}$", text))
 
 
 def inject_context(message: str) -> tuple[str, list[ContextReference]]:
-    """Substitui @arquivo por marcadores e retorna a mensagem processada + referencias."""
-    refs = extract_references(message)
-    processed = message
-    for ref in refs:
-        marker = f"@{ref.path}"
-        if ref.error:
-            replacement = f"[ERRO ao incluir @{ref.path}: {ref.error}]"
-        else:
-            replacement = (
-                f"\n--- Conteúdo de @{ref.path} ---\n"
-                f"{ref.content}\n"
-                f"--- Fim de @{ref.path} ---\n"
-            )
-        processed = processed.replace(marker, replacement)
-    return processed, refs
+    """Anexa o conteúdo dos arquivos citados; retorna (mensagem, referências)."""
+    refs: dict[str, ContextReference] = {}
+    for match in FILE_PATTERN.finditer(message):
+        path = match.group(1).rstrip(".,;:!?")
+        p = Path(path).expanduser()
+        if not path or path in refs:
+            continue
+        if p.is_file():
+            try:
+                content = p.read_text(encoding="utf-8", errors="replace")
+                if len(content) > MAX_FILE_CHARS:
+                    content = content[:MAX_FILE_CHARS] + "\n[... arquivo truncado ...]"
+                refs[path] = ContextReference(path, content)
+            except OSError as exc:
+                refs[path] = ContextReference(path, "", str(exc))
+        elif _looks_like_path(path):
+            refs[path] = ContextReference(path, "", f"Arquivo não encontrado: {path}")
+        # caso contrário é um decorator ou menção (@property, @fulano): ignora
+
+    blocks = [
+        f"--- Conteúdo de @{r.path} ---\n{r.content}\n--- Fim de @{r.path} ---"
+        for r in refs.values()
+        if not r.error
+    ]
+    processed = "\n\n".join([message, *blocks]) if blocks else message
+    return processed, list(refs.values())

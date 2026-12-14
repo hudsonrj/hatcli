@@ -15,3 +15,6 @@ __pycache__/
 *.swo
 .DS_Store
 .hatcli/
+node_modules/
+*.tgz
+build/

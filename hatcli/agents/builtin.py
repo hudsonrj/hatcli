@@ -5,10 +5,6 @@ from __future__ import annotations
 from .registry import agent_registry
 
 
-def _responder_simples(mensagem: str) -> str:
-    return f"[Agente geral] Recebi sua mensagem: {mensagem}\n\nEsta é uma resposta de exemplo. Configure um provedor LLM para respostas reais."
-
-
 CODER_PROMPT = """Você é um agente programador sênior. Sua tarefa é ajudar o usuário a escrever,
 refatorar, revisar e corrigir código. Sempre que possível, sugira boas práticas,
 testes e explique o raciocínio por trás das mudanças. Seja direto e prático.
@@ -62,59 +58,9 @@ e casos de teste para software, incluindo:
 Forneça código de teste pronto para usar quando possível. Responda sempre em português do Brasil."""
 
 
-def _coder(mensagem: str) -> str:
-    return f"[Agente Coder]\n{mensagem}\n\n(Configure um provedor LLM para o agente escrever código de verdade.)"
-
-
-def _researcher(mensagem: str) -> str:
-    return f"[Agente Pesquisador]\n{mensagem}\n\n(Configure um provedor LLM para o agente realizar pesquisas.)"
-
-
-def _revisor(mensagem: str) -> str:
-    return f"[Agente Revisor de Código]\n{mensagem}\n\n(Configure um provedor LLM para o agente revisar código de verdade.)"
-
-
-def _arquiteto(mensagem: str) -> str:
-    return f"[Agente Arquiteto de Software]\n{mensagem}\n\n(Configure um provedor LLM para o agente projetar arquitetura de verdade.)"
-
-
-def _testador(mensagem: str) -> str:
-    return f"[Agente Testador QA]\n{mensagem}\n\n(Configure um provedor LLM para o agente gerar testes de verdade.)"
-
-
-agent_registry.register(
-    "geral",
-    "Agente de propósito geral para responder perguntas.",
-    "Você é um assistente útil e direto.",
-    _responder_simples,
-)
-agent_registry.register(
-    "coder",
-    "Agente especializado em programação e revisão de código.",
-    CODER_PROMPT,
-    _coder,
-)
-agent_registry.register(
-    "pesquisador",
-    "Agente especializado em pesquisas e resumos.",
-    RESEARCHER_PROMPT,
-    _researcher,
-)
-agent_registry.register(
-    "revisor",
-    "Agente especializado em revisar código e encontrar bugs/vulnerabilidades.",
-    REVISOR_PROMPT,
-    _revisor,
-)
-agent_registry.register(
-    "arquiteto",
-    "Agente especializado em arquitetura de software e design de sistemas.",
-    ARQUITETO_PROMPT,
-    _arquiteto,
-)
-agent_registry.register(
-    "testador",
-    "Agente especializado em qualidade de software e criação de testes.",
-    TESTADOR_PROMPT,
-    _testador,
-)
+agent_registry.register("geral", "Assistente de propósito geral.", "Você é um assistente útil e direto. Responda em português do Brasil.")
+agent_registry.register("coder", "Programação: escrever, refatorar e corrigir código.", CODER_PROMPT)
+agent_registry.register("pesquisador", "Pesquisas, comparações e resumos.", RESEARCHER_PROMPT)
+agent_registry.register("revisor", "Revisa código em busca de bugs e vulnerabilidades.", REVISOR_PROMPT)
+agent_registry.register("arquiteto", "Arquitetura de software e design de sistemas.", ARQUITETO_PROMPT)
+agent_registry.register("testador", "Qualidade de software e criação de testes.", TESTADOR_PROMPT)

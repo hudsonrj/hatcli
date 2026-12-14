@@ -1,91 +1,44 @@
-# =============================================================================
 # hatcli - instalador para Windows (PowerShell)
 # Uso: iwr -useb https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
-# =============================================================================
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
-$HatCliRepo = "https://github.com/hudsonrj/hatcli.git"
-$InstallDir = Join-Path $env:USERPROFILE ".local\share\hatcli"
-$VenvDir = Join-Path $InstallDir ".venv"
-$BinTarget = Join-Path $env:USERPROFILE ".local\bin"
+$Repo = "https://github.com/hudsonrj/hatcli.git"
+$Dir = Join-Path $env:USERPROFILE ".local\share\hatcli"
+$Src = Join-Path $Dir "hatcli"
+$Venv = Join-Path $Dir ".venv"
+$Bin = Join-Path $env:USERPROFILE ".local\bin"
+$Log = Join-Path $Dir "install.log"
 
-Write-Host "┌─────────────────────────────────────────────────────────────┐" -ForegroundColor Cyan
-Write-Host "│                    Instalando hatcli                        │" -ForegroundColor Cyan
-Write-Host "└─────────────────────────────────────────────────────────────┘" -ForegroundColor Cyan
-
-# Detecta Python
-$PythonExe = Get-Command python3 -ErrorAction SilentlyContinue
-if (-not $PythonExe) { $PythonExe = Get-Command python -ErrorAction SilentlyContinue }
-if (-not $PythonExe) {
-    Write-Host "ERRO: Python 3 não encontrado. Instale o Python primeiro." -ForegroundColor Red
-    exit 1
-}
-$Python = $PythonExe.Source
-Write-Host "Usando: $Python"
-
-# Cria diretórios
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-New-Item -ItemType Directory -Path $BinTarget -Force | Out-Null
-
-$HatCliDir = Join-Path $InstallDir "hatcli"
-
-# Clona ou atualiza
-if (Test-Path $HatCliDir) {
-    Write-Host "Atualizando instalação existente..."
-    Push-Location $HatCliDir
-    git pull origin main
-    Pop-Location
-} else {
-    Write-Host "Clonando repositório..."
-    git clone $HatCliRepo $HatCliDir
+function Fail($Message) {
+    Write-Host "falhou" -ForegroundColor Red
+    Write-Host "hatcli: $Message" -ForegroundColor Red
+    if (Test-Path $Log) { Get-Content $Log -Tail 8; Write-Host "Log completo: $Log" }
+    throw "instalacao interrompida"
 }
 
-# Cria ambiente virtual
-if (-not (Test-Path $VenvDir)) {
-    Write-Host "Criando ambiente virtual..."
-    & $Python -m venv $VenvDir
-}
+New-Item -ItemType Directory -Path $Dir, $Bin -Force | Out-Null
+Set-Content -Path $Log -Value ""
+Write-Host "Instalando hatcli... " -NoNewline
 
-$PipExe = Join-Path $VenvDir "Scripts\pip.exe"
-$PythonVenv = Join-Path $VenvDir "Scripts\python.exe"
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "instale o git" }
+$Py = Get-Command python -ErrorAction SilentlyContinue
+if (-not $Py) { $Py = Get-Command python3 -ErrorAction SilentlyContinue }
+if (-not $Py) { Fail "instale o Python 3.9 ou mais novo" }
 
-# Instala pip se necessário
-if (-not (Test-Path $PipExe)) {
-    Write-Host "Instalando pip..."
-    $GetPip = Join-Path $env:TEMP "get-pip.py"
-    Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile $GetPip
-    & $PythonVenv $GetPip
-    Remove-Item $GetPip
-}
+if (Test-Path (Join-Path $Src ".git")) { git -C $Src pull --quiet --ff-only *>> $Log }
+else { git clone --quiet --depth 1 $Repo $Src *>> $Log }
+if ($LASTEXITCODE -ne 0) { Fail "nao consegui baixar o codigo" }
 
-# Instala dependências e pacote
-Write-Host "Instalando dependências..."
-& $PipExe install --quiet --upgrade pip
-& $PipExe install --quiet -e $HatCliDir
+$VenvPy = Join-Path $Venv "Scripts\python.exe"
+if (-not (Test-Path $VenvPy)) { & $Py.Source -m venv $Venv *>> $Log }
+if (-not (Test-Path $VenvPy)) { Fail "nao consegui criar o ambiente Python" }
 
-# Cria shim no PATH
-$HatCliExe = Join-Path $VenvDir "Scripts\hatcli.exe"
-$ShimPath = Join-Path $BinTarget "hatcli.cmd"
+& $VenvPy -m pip install --quiet --disable-pip-version-check -e $Src *>> $Log
+if ($LASTEXITCODE -ne 0) { Fail "a instalacao das dependencias falhou" }
 
-$shimContent = @"@echo off
-call """ + $HatCliExe + """ %*
-"@
-Set-Content -Path $ShimPath -Value $shimContent
+$Exe = Join-Path $Venv "Scripts\hatcli.exe"
+Set-Content -Path (Join-Path $Bin "hatcli.cmd") -Value "@echo off`r`n`"$Exe`" %*"
 
-Write-Host ""
-Write-Host "┌─────────────────────────────────────────────────────────────┐" -ForegroundColor Green
-Write-Host "│                  Instalação concluída!                      │" -ForegroundColor Green
-Write-Host "└─────────────────────────────────────────────────────────────┘" -ForegroundColor Green
-Write-Host ""
-Write-Host "O comando 'hatcli' está disponível em: $BinTarget\hatcli.cmd"
-Write-Host ""
-Write-Host "Certifique-se de que $BinTarget está no seu PATH:"
-Write-Host "  [Environment]::SetEnvironmentVariable(""Path"", [Environment]::GetEnvironmentVariable(""Path"", ""User"") + "";$BinTarget"", ""User"")"
-Write-Host ""
-Write-Host "Configure sua chave de API:"
-Write-Host "  Copy-Item $HatCliDir/.env.example $HatCliDir/.env"
-Write-Host "  edite o arquivo .env com sua HATCLI_API_KEY"
-Write-Host ""
-Write-Host "Para usar:"
-Write-Host "  hatcli                    # abre a interface visual (TUI)"
-Write-Host "  hatcli ask ""sua pergunta""  # modo linha de comando"
+Write-Host "pronto" -ForegroundColor Green
+if (($env:Path -split ";") -contains $Bin) { Write-Host "Rode: hatcli" }
+else { Write-Host "Adicione ao PATH: $Bin" }

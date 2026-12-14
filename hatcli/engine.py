@@ -1,0 +1,586 @@
+"""Motor de conversa único, usado pela TUI, pelo chat e pela CLI."""
+
+from __future__ import annotations
+
+import difflib
+import os
+import platform
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Optional
+
+from . import agent_skills, context_manager, graph
+from .agents import agent_registry
+from .config import CONFIG
+from .context import inject_context
+from .models.rag import get_rag
+from .models.registry import model_registry
+from .plugins import load_all
+from .provider import LLMMessage, get_provider
+from .security import Permissions, is_sensitive_path, security_policy
+from .session import load_data, load_session, new_name, save_session
+from .skills import skill_registry
+from .tools import NATIVE_TOOLS, TOOL_DEFS, execute_tool
+
+MAX_STEPS = 25
+CHANGING_TOOLS = {"run_shell", "write_file", "edit_file"}
+READ_ONLY = {"read_file", "list_files", "grep_files", "code_search", "code_outline",
+             "code_callers", "code_map", "use_skill"}
+PLAN_PROMPT = ("MODO PLANO: investigue com as ferramentas de leitura e entregue um plano numerado "
+               "(arquivos, mudanças, riscos e como verificar). Não altere nada nem rode comandos.")
+
+
+def _spec(_name: str, description: str, required: list[str], **props) -> dict:
+    properties = {k: v if isinstance(v, dict) else {"type": "string", "description": v}
+                  for k, v in props.items()}
+    return {"name": _name, "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required}}
+
+
+_LIST = {"type": "array", "items": {"type": "string"}}
+GRAPH_TOOLS = [
+    _spec("code_search", "Busca no mapa do código: símbolos relevantes com arquivo, linha e trecho. "
+          "Prefira a grep_files para entender o projeto.", ["query"], query="O que procurar"),
+    _spec("code_outline", "Só as assinaturas de um arquivo.", ["path"], path="Arquivo"),
+    _spec("code_callers", "Quem chama um símbolo.", ["symbol"], symbol="Função, método ou classe"),
+    _spec("code_map", "Visão geral das pastas e pontos centrais do projeto.", []),
+]
+AGENT_TOOLS = [
+    _spec("update_plan", "Registra/atualiza a lista de tarefas de um trabalho com vários passos.",
+          ["items"], items={**_LIST, "description": "Itens como '[x] feito', '[~] fazendo', '[ ] a fazer'"}),
+    _spec("remember", "Guarda um fato duradouro do projeto para conversas futuras.", ["note"],
+          note="Decisão, comando ou preferência"),
+]
+SPAWN_TOOL = _spec(
+    "spawn_agents", "Investiga tarefas independentes em paralelo, cada uma num subagente com contexto "
+    "limpo e só leitura; devolve os resumos.", ["tasks"],
+    tasks={**_LIST, "description": "Uma instrução completa por subagente (até 6)"})
+
+
+class Events:
+    """Ganchos de interface; o padrão é não fazer nada."""
+
+    def text(self, chunk: str) -> None: ...
+    def thinking(self, chunk: str) -> None: ...
+    def step_end(self, text: str) -> None: ...
+    def tool_start(self, call_id: str, name: str, summary: str) -> None: ...
+    def tool_end(self, call_id: str, ok: bool, output: str) -> None: ...
+    def notice(self, message: str) -> None: ...
+    def plan(self, items: list) -> None: ...
+
+
+class Cancelled(Exception):
+    pass
+
+
+def summarize(name: str, args: dict) -> str:
+    if name == "run_shell":
+        return str(args.get("command", ""))
+    if name == "write_file":
+        return f"{args.get('path', '?')} ({len(str(args.get('content', '')))} caracteres)"
+    if name == "spawn_agents":
+        return f"{len(args.get('tasks') or [])} subagentes"
+    if name == "use_skill":
+        return f"{args.get('name', '')} {args.get('file', '')}".strip()
+    for key in ("query", "symbol", "note"):
+        if key in args:
+            return str(args[key])
+    if name == "grep_files":
+        return f"{args.get('pattern', '')}  em {args.get('path', '.')}"
+    for key in ("path", "pattern", "args"):
+        if key in args:
+            return str(args[key])
+    return str(args)
+
+
+def system_prompt() -> str:
+    base = CONFIG.system_prompt or (
+        "Você é a hatcli, um assistente de programação no terminal. Seja direto e responda "
+        "em português do Brasil. Use as ferramentas somente quando a tarefa exigir ler, "
+        "alterar arquivos ou executar comandos; para conversas e dúvidas gerais, responda "
+        "direto."
+    )
+    info = f"\n\nAmbiente: {platform.system()}; pasta atual: {os.getcwd()}"
+    try:
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"], capture_output=True, text=True, timeout=3
+        ).stdout.strip()
+        if branch:
+            info += f"; branch git: {branch}"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return base + info
+
+
+class Engine:
+    def __init__(
+        self,
+        provider=None,
+        permissions: Optional[Permissions] = None,
+        session_name: Optional[str] = None,
+        custom_model: Optional[str] = None,
+        autosave: bool = True,
+        subagent: bool = False,
+        provider_factory=None,
+    ) -> None:
+        load_all()
+        self.provider = provider or get_provider(CONFIG)
+        self.permissions = permissions or Permissions("readonly")
+        self.autosave = autosave
+        self.subagent = subagent
+        self.provider_factory = provider_factory or (lambda: get_provider(CONFIG))
+        self.todos: list[dict] = []
+        self.checkpoints: list[dict] = []  # um por turno: estado dos arquivos antes
+        self.title = ""
+        self.cancel = threading.Event()
+        self.usage = {"input": 0, "output": 0}
+        self.last_seconds = 0.0
+        self.custom_model = None
+        self.session_name = session_name or new_name()
+        self.messages: list[LLMMessage] = []
+        if custom_model:
+            self.use_custom_model(custom_model)
+        else:
+            self.reset()
+        if session_name:
+            self.load(session_name)
+
+    # ------------------------------------------------------------ estado
+    @property
+    def model(self) -> str:
+        return self.provider.model
+
+    def _system(self) -> LLMMessage:
+        if self.custom_model:
+            has_rag = get_rag(self.custom_model.name) is not None
+            parts = [self.custom_model.build_system_prompt(has_rag)]
+        else:
+            parts = [system_prompt()]
+        name, instructions = context_manager.project_instructions()
+        if instructions:
+            parts.append(f"--- Instruções do projeto ({name}) ---\n{instructions}")
+        if memory := context_manager.read_memory():
+            parts.append(f"--- Memória do projeto ---\n{memory}")
+        if catalog := agent_skills.catalog():
+            parts.append(catalog)
+        return LLMMessage("system", "\n\n".join(parts))
+
+    def reset(self) -> None:
+        self.messages = [self._system()]
+        self.todos, self.checkpoints, self.title = [], [], ""
+
+    def new_session(self) -> None:
+        self.session_name = new_name()
+        self.reset()
+
+    def load(self, name: str) -> bool:
+        loaded = load_session(name)
+        self.session_name = name
+        if loaded:
+            data = load_data(name)
+            self.messages = loaded
+            self.todos = data.get("todos", [])
+            self.checkpoints = data.get("checkpoints", [])
+            self.title = data.get("meta", {}).get("title", "")
+        else:
+            self.reset()
+        return bool(loaded)
+
+    def save(self) -> None:
+        if len(self.messages) > 1:
+            save_session(self.session_name, self.messages, self.todos, self.checkpoints, self.title)
+
+    def set_model(self, name: str) -> None:
+        self.provider.model = name
+
+    def set_provider(self, name: str) -> str:
+        """Troca de provedor na própria conversa (hatkg, claude, openai, grok...)."""
+        import dataclasses
+
+        from .config import DEFAULT_MODELS, PROVIDERS
+
+        if name not in PROVIDERS:
+            raise ValueError(f"Provedor desconhecido: {name}. Use: {', '.join(PROVIDERS)}")
+        config = dataclasses.replace(CONFIG, provider=name, model=DEFAULT_MODELS[name])
+        if problems := config.validate():
+            raise ValueError(f"{problems[0]}. Configure com: hatcli setup")
+        self.provider = get_provider(config)
+        self.provider_factory = lambda: get_provider(config)
+        self.custom_model = None
+        self.reset() if len(self.messages) <= 1 else self.messages.__setitem__(0, self._system())
+        return self.provider.model
+
+    def use_custom_model(self, name: Optional[str]) -> None:
+        """Ativa (ou desativa, com None) um modelo customizado."""
+        if name is None:
+            self.custom_model = None
+            self.provider.model = self.provider.config.model
+            self.provider.temperature = self.provider.config.temperature
+            self.provider.max_tokens = self.provider.config.max_tokens
+        else:
+            model = model_registry.get(name)
+            if not model:
+                raise ValueError(f"Modelo customizado '{name}' não encontrado.")
+            self.custom_model = model
+            # base_model é um nome do Ollama/hatkg; não vale para OpenAI/Anthropic
+            if self.provider.config.provider in ("ollama", "hatkg") and model.base_model:
+                self.provider.model = model.base_model
+            self.provider.temperature = model.config.temperature
+            self.provider.max_tokens = model.config.max_tokens
+        if self.messages:
+            self.messages[0] = self._system()
+        else:
+            self.reset()
+
+    # ------------------------------------------------------------ ferramentas
+    def tool_defs(self) -> list[dict]:
+        """Nativas + graft + agente + skills do especialista ativo."""
+        defs = list(TOOL_DEFS)
+        if graph.available():
+            defs += GRAPH_TOOLS
+        defs += AGENT_TOOLS
+        if not self.subagent:
+            defs.append(SPAWN_TOOL)
+        if agent_skills.discover():
+            defs.append(_spec("use_skill", "Carrega as instruções de uma skill instalada.", ["name"],
+                              name="Nome da skill", file="Arquivo da skill (opcional)"))
+        if os.getenv("HATCLI_SKILL_TOOLS") == "all":
+            defs += skill_registry.to_tool_defs()
+        elif self.custom_model:
+            defs += skill_registry.to_tool_defs(self.custom_model.config.enabled_skills)
+        if self.permissions.mode == "plan":  # no modo plano o modelo nem vê o que altera
+            defs = [d for d in defs if d["name"] not in CHANGING_TOOLS | {"remember"}]
+        return defs
+
+    def _sensitive(self, name: str, args: dict) -> bool:
+        if name in ("read_file", "list_files", "grep_files", "write_file", "edit_file", "code_outline"):
+            keys = ["path", "cwd"] + (["pattern"] if name == "list_files" else [])
+            return any(args.get(k) and is_sensitive_path(str(args[k])) for k in keys)
+        return False
+
+    def _authorize(self, name: str, args: dict) -> str:
+        """Devolve o motivo da recusa, ou vazio se pode executar."""
+        summary = summarize(name, args)
+        mode = self.permissions.mode
+        if name == "run_shell":
+            blocked, reason = security_policy.check(str(args.get("command", "")))
+            if blocked:
+                return f"ERRO de segurança: comando bloqueado ({reason})."
+        sensitive = self._sensitive(name, args)
+        needs_ok = name in CHANGING_TOOLS or sensitive
+        if name.startswith("skill_"):
+            skill = skill_registry.get(name.removeprefix("skill_"))
+            needs_ok = not (skill and skill.safe)
+        if not needs_ok:
+            return ""
+        if mode == "plan":
+            return "Modo plano: nada é alterado. Descreva o passo no plano."
+        if mode == "edits" and name in ("write_file", "edit_file") and not sensitive:
+            return ""
+        preview = self.preview(name, args) or summary
+        if self.permissions.allow(name, preview, once_only=sensitive):
+            return ""
+        return "Ação não autorizada pelo usuário. Não tente de novo; explique o que faria."
+
+    @staticmethod
+    def preview(name: str, args: dict) -> str:
+        """Diff do que será alterado, para o usuário autorizar sabendo."""
+        if name not in ("write_file", "edit_file"):
+            return ""
+        path = str(args.get("path", ""))
+        try:
+            old = Path(path).expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            old = ""
+        if name == "write_file":
+            new = str(args.get("content", ""))
+        else:
+            new = old.replace(str(args.get("old_text", "")), str(args.get("new_text", "")), 1)
+        diff = difflib.unified_diff(old.splitlines(), new.splitlines(), "antes", "depois", lineterm="")
+        return "\n".join([path, *list(diff)[:200]])
+
+    def _snapshot(self, name: str, args: dict) -> None:
+        if name not in ("write_file", "edit_file") or not self.checkpoints:
+            return
+        file = Path(str(args.get("path", ""))).expanduser().resolve()
+        saved = self.checkpoints[-1]["files"]
+        if str(file) in saved:
+            return
+        try:
+            if file.exists() and file.stat().st_size > 1_000_000:
+                return
+            saved[str(file)] = file.read_text(encoding="utf-8") if file.exists() else None
+        except (OSError, UnicodeError):
+            pass
+
+    def undo(self) -> str:
+        """Desfaz o último pedido: arquivos editados e mensagens (não desfaz comandos)."""
+        if not self.checkpoints:
+            return "Nada para desfazer."
+        point = self.checkpoints.pop()
+        restored = []
+        for name, content in point["files"].items():
+            file = Path(name)
+            if content is None:
+                file.unlink(missing_ok=True)
+            else:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content, encoding="utf-8")
+            restored.append(name)
+        del self.messages[point["at"]:]
+        if self.autosave:
+            save_session(self.session_name, self.messages, self.todos, self.checkpoints, self.title)
+        files = "\n".join(f"- `{n}`" for n in restored) or "nenhum arquivo alterado"
+        return f"Último pedido desfeito. Arquivos restaurados:\n{files}\n\nComandos de terminal não são revertidos."
+
+    def _plan_tool(self, args: dict, events) -> str:
+        items = args.get("items") or []
+        if isinstance(items, str):
+            items = items.splitlines()
+        marks = {"x": "feito", "~": "fazendo", " ": "a fazer"}
+        todos = []
+        for item in items:
+            text = str(item).strip().lstrip("-* ")
+            status = "a fazer"
+            if len(text) > 2 and text[0] == "[" and text[2] == "]":
+                status, text = marks.get(text[1].lower(), "a fazer"), text[3:].strip()
+            if text:
+                todos.append({"text": text, "status": status})
+        self.todos = todos
+        events.plan(todos)
+        return "Plano atualizado."
+
+    def run_parallel(self, tasks: list[str], events: Optional[Events] = None) -> str:
+        """Subagentes só de leitura, cada um com contexto limpo."""
+        events = events or Events()
+        tasks = [t for t in (str(x).strip() for x in tasks) if t][:6]
+        if not tasks:
+            return "ERRO: nenhuma tarefa"
+        agents = []
+        for _ in tasks:
+            provider = self.provider_factory()
+            provider.model = self.provider.model
+            agents.append(Engine(provider=provider, permissions=Permissions("plan"),
+                                 autosave=False, subagent=True))
+
+        def work(pair) -> str:
+            number, (agent, task) = pair
+            try:
+                answer = agent.ask(task + "\n\nResponda com um resumo objetivo, citando arquivos e linhas.")
+            except Exception as exc:
+                answer = f"ERRO: {exc}"
+            events.notice(f"subagente {number} terminou")
+            return f"### Subagente {number}: {task[:100]}\n{answer[:6000]}"
+
+        events.notice(f"{len(tasks)} subagentes em paralelo")
+        workers = max(1, int(os.getenv("HATCLI_PARALLEL", "3") or 3))
+        cancel = self.cancel
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(work, p) for p in enumerate(zip(agents, tasks), 1)]
+            while not all(f.done() for f in futures):
+                if cancel.is_set():
+                    for agent in agents:
+                        agent.cancel.set()
+                time.sleep(0.05)
+        for agent in agents:
+            for key in self.usage:
+                self.usage[key] += agent.usage[key]
+        return "\n\n".join(f.result() for f in futures)
+
+    def _execute(self, name: str, args: dict, allowed: set[str], events=None) -> tuple[bool, str]:
+        events = events or Events()
+        if name not in allowed:
+            return False, f"ERRO: ferramenta indisponível '{name}'"
+        if refused := self._authorize(name, args):
+            return False, refused
+        try:
+            if name == "update_plan":
+                output = self._plan_tool(args, events)
+            elif name == "remember":
+                output = context_manager.remember(str(args.get("note", "")))
+            elif name == "use_skill":
+                output = agent_skills.load(str(args.get("name", "")), str(args.get("file") or ""))
+            elif name == "spawn_agents":
+                tasks = args.get("tasks") or []
+                output = self.run_parallel([tasks] if isinstance(tasks, str) else tasks, events)
+            elif name == "code_search":
+                output = graph.code_search(str(args.get("query", "")))
+            elif name == "code_outline":
+                output = graph.code_outline(str(args.get("path", "")))
+            elif name == "code_callers":
+                output = graph.code_callers(str(args.get("symbol", "")))
+            elif name == "code_map":
+                output = graph.code_map()
+            elif name.startswith("skill_"):
+                output = skill_registry.run_tool(name, args)
+            else:
+                self._snapshot(name, args)
+                output = execute_tool(name, args)
+        except Exception as exc:
+            output = f"ERRO na ferramenta '{name}': {exc}"
+        return not output.startswith("ERRO"), output
+
+    # ------------------------------------------------------------ contexto
+    def context_usage(self) -> tuple[int, int]:
+        tools = self.provider.build_tools(self.tool_defs())
+        return (context_manager.estimate_tokens(self.messages, tools),
+                context_manager.window(self.provider.config, self.provider.model))
+
+    def compact(self, focus: str = "") -> str:
+        if len(self.messages) < 4:
+            return "Conversa curta demais para compactar."
+        before, limit = self.context_usage()
+        self.messages = context_manager.compact(
+            self.provider, self.messages, limit, focus, self.todos,
+            attach=lambda p: not is_sensitive_path(p))
+        self.checkpoints = []  # os índices antigos não valem mais
+        if self.autosave:
+            save_session(self.session_name, self.messages, self.todos, self.checkpoints, self.title)
+        return f"Contexto compactado: ~{before} → ~{self.context_usage()[0]} tokens."
+
+    # ------------------------------------------------------------ conversa
+    def _check_cancel(self) -> None:
+        if self.cancel.is_set():
+            raise Cancelled
+
+    def _request(self, messages, tools, on_text, on_thinking):
+        """Chama o provedor sem prender o cancelamento à chegada de dados."""
+        result: dict = {}
+
+        def work() -> None:
+            try:
+                result["ok"] = self.provider.chat(
+                    messages, tools=tools, on_text=on_text, on_thinking=on_thinking)
+            except BaseException as exc:  # repassada à thread do turno
+                result["error"] = exc
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        while thread.is_alive():
+            thread.join(0.05)
+            self._check_cancel()
+        if "error" in result:
+            raise result["error"]
+        return result["ok"]
+
+    def ask(self, text: str, events: Optional[Events] = None, instructions: str = "") -> str:
+        """Envia uma mensagem e roda o ciclo de ferramentas até a resposta final."""
+        events = events or Events()
+        cancel = self.cancel = threading.Event()  # um por turno
+        started = time.monotonic()
+
+        used, limit = self.context_usage()
+        if used > limit * context_manager.COMPACT_AT and len(self.messages) > 4:
+            try:
+                events.notice(self.compact())
+            except ValueError as exc:
+                events.notice(str(exc))
+        processed, refs = inject_context(text)
+        for ref in refs:
+            events.notice(ref.error if ref.error else f"anexado @{ref.path}")
+
+        extra = [instructions] if instructions else []
+        if self.permissions.mode == "plan" and not self.subagent:
+            extra.append(PLAN_PROMPT)
+        if self.custom_model and (rag := get_rag(self.custom_model.name)):
+            if context := rag.get_context(text):
+                extra.append(f"--- TRECHOS RELEVANTES DOS DOCUMENTOS ---\n{context}\n--- FIM ---")
+
+        checkpoint = len(self.messages)
+        self.title = self.title or " ".join(text.split())[:60]
+        self.checkpoints = [*self.checkpoints[-19:], {"at": checkpoint, "files": {}}]
+        self.messages.append(LLMMessage("user", processed))
+        tools = self.provider.build_tools(self.tool_defs())
+        allowed = {t.name for t in tools}
+        partial: list[str] = []
+
+        def on_text(chunk: str) -> None:
+            if cancel.is_set():  # também encerra uma requisição abandonada
+                raise Cancelled
+            partial.append(chunk)
+            events.text(chunk)
+
+        def on_thinking(chunk: str) -> None:
+            if cancel.is_set():
+                raise Cancelled
+            events.thinking(chunk)
+
+        try:
+            for _ in range(MAX_STEPS):
+                self._check_cancel()
+                partial.clear()
+                outgoing = list(self.messages)
+                if extra:  # só na requisição: o histórico fica limpo
+                    original = outgoing[checkpoint]
+                    outgoing[checkpoint] = LLMMessage("user", "\n\n".join([original.content, *extra]))
+                if context_manager.estimate_tokens(outgoing, tools) > limit * context_manager.TRIM_AT:
+                    outgoing = context_manager.trim_tool_results(outgoing)
+                response = self._request(outgoing, tools, on_text, on_thinking)
+                for key in self.usage:
+                    self.usage[key] += response.usage.get(key, 0)
+                events.step_end(response.content)
+                self.messages.append(
+                    LLMMessage("assistant", response.content, tool_calls=response.tool_calls)
+                )
+                if not response.tool_calls:
+                    break
+                calls = response.tool_calls
+                for call in calls:
+                    args = call.get("arguments") or {}
+                    events.tool_start(call["id"], call.get("name", ""), summarize(call.get("name", ""), args))
+
+                def one(call) -> tuple[bool, str]:
+                    if cancel.is_set():
+                        return False, "Cancelado pelo usuário."
+                    return self._execute(call.get("name", ""), call.get("arguments") or {}, allowed, events)
+
+                parallel = len(calls) > 1 and all(
+                    c.get("name") in READ_ONLY and not self._sensitive(c["name"], c.get("arguments") or {})
+                    for c in calls)
+                if parallel:
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        results = list(pool.map(one, calls))
+                else:
+                    results = map(one, calls)
+                for call, (ok, output) in zip(calls, results):
+                    events.tool_end(call["id"], ok, output)
+                    self.messages.append(
+                        LLMMessage("tool", output, tool_call_id=call["id"], name=call.get("name", "")))
+            else:
+                events.notice(f"Limite de {MAX_STEPS} passos atingido.")
+        except (Cancelled, KeyboardInterrupt):
+            cancel.set()
+            if len(self.messages) == checkpoint + 1 or self.messages[-1].role != "assistant":
+                self.messages.append(LLMMessage("assistant", "".join(partial) + " [interrompido]"))
+            events.notice("Interrompido.")
+        except Exception:
+            # não deixa uma mensagem sem resposta no histórico
+            del self.messages[checkpoint:]
+            raise
+        finally:
+            self.last_seconds = time.monotonic() - started
+            if self.autosave:
+                self.save()
+
+        last = self.messages[-1]
+        return last.content if last.role == "assistant" else ""
+
+    def run_agent(self, name: str, text: str, events: Optional[Events] = None) -> str:
+        agent = agent_registry.get(name)
+        if not agent:
+            raise ValueError(f"Agente não encontrado: {name}")
+        if agent.fn is not None:
+            result = agent.run(text)
+            if not result.ok:
+                raise ValueError(result.error)
+            return result.output
+        mode = getattr(agent, "mode", "")
+        previous = self.permissions.mode
+        self.permissions.mode = self.permissions.restrict(mode)
+        try:
+            return self.ask(text, events, instructions=f"Atue assim nesta resposta:\n{agent.system_prompt}")
+        finally:
+            self.permissions.mode = previous

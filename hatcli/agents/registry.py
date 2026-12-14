@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable, Optional
 
 from .base import Agent, AgentResult
 
@@ -11,13 +11,8 @@ class AgentRegistry:
     def __init__(self) -> None:
         self._agents: dict[str, Agent] = {}
 
-    def register(
-        self,
-        name: str,
-        description: str,
-        system_prompt: str,
-        fn: Callable[[str], Any],
-    ) -> None:
+    def register(self, name: str, description: str, system_prompt: str,
+                 fn: Optional[Callable[[str], Any]] = None) -> None:
         self._agents[name] = Agent(name, description, system_prompt, fn)
 
     def get(self, name: str) -> Agent | None:
@@ -33,5 +28,4 @@ class AgentRegistry:
         return agent.run(message)
 
 
-# Instância global
 agent_registry = AgentRegistry()

@@ -1,0 +1,21 @@
+{
+  "name": "hatcli",
+  "version": "0.3.0",
+  "description": "Assistente de programação no terminal, com skills, agentes e especialistas",
+  "bin": { "hatcli": "bin/hatcli.js" },
+  "files": [
+    "bin/",
+    "hatcli/**/*.py",
+    "hatcli/**/*.tcss",
+    "hatcli/data/**/*.json",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": { "node": ">=16.7" },
+  "keywords": ["cli", "ai", "llm", "coding-assistant", "terminal", "tui", "ollama"],
+  "repository": { "type": "git", "url": "git+https://github.com/hudsonrj/hatcli.git" },
+  "license": "MIT",
+  "author": "hatkg",
+  "scripts": { "postinstall": "node bin/hatcli.js --postinstall", "test": "python3 -m pytest -q" }
+}

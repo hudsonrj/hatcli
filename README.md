@@ -1,386 +1,193 @@
 # hatcli
 
-Sua própria ferramenta de programação, inspirada no melhor do OpenCode, Codex CLI e Claude Code, com suporte nativo a **skills**, **agentes**, **memória de sessão**, **contexto de arquivos**, **validação de segurança** e uma **interface visual (TUI) profissional**.
+Assistente de programação no terminal, com interface visual, ferramentas, skills, agentes e especialistas com busca em documentos.
 
----
+## Instalação
 
-## 🖥️ Interface Visual (TUI)
-
-A hatcli inclui uma interface visual moderna no estilo OpenCode, executada diretamente no terminal:
+Requer Node 16+ e Python 3.9+. Na primeira execução a hatcli prepara um ambiente Python isolado em `~/.hatcli/runtime`.
 
 ```bash
-hatcli tui
+npm install -g hatcli     # ou, sem instalar: npx hatcli
 ```
 
-### Recursos da TUI
-
-| Recurso | Descrição |
-|---------|-----------|
-| 📊 **Sidebar** | Navegação por sessões, skills e agentes |
-| 💬 **Chat interativo** | Histórico de conversa com markdown |
-| ⚡ **Streaming** | Respostas do LLM aparecem em tempo real |
-| 🔧 **Painel de ferramentas** | Acompanhe execuções de shell, skills e chamadas de função |
-| 🎨 **Temas** | Claro/escuro (F1 para alternar) |
-| ⌨️ **Atalhos** | Ctrl+Enter enviar, Ctrl+S salvar sessão, Ctrl+N nova sessão, Ctrl+Q sair |
-| @arquivo | Inclua arquivos na conversa com `@caminho/arquivo` |
-
-### Layout da TUI
-
-```
-┌─────────────────────────────────────────────────────────┐
-│ hatcli ⏰                                             │
-├──────────┬─────────────────────────────────────────────┤
-│          │                                             │
-│ Sessões  │  Você: Olá, hatcli!                        │
-│          │                                             │
-│ Skills   │  hatcli: Olá! Como posso ajudar?          │
-│          │                                             │
-│ Agentes  │  🔧 run_shell... (painel de ferramentas)   │
-│          │                                             │
-│          │  [Digite aqui...] [Enviar]                │
-└──────────┴─────────────────────────────────────────────┘
-    Provedor: ollama | Modelo: llama3.2:1b | Sessão: x
-```
-
----
-
-## 🚀 Instalação rápida
+Enquanto o pacote não estiver publicado no npm, instale direto do GitHub:
 
 ```bash
-git clone https://github.com/hudsonrj/hatcli.git
-cd hatcli
-python3 -m venv .venv --without-pip
-curl -sS https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
-.venv/bin/python /tmp/get-pip.py
-source .venv/bin/activate
-pip install -e .
-cp .env.example .env
+npm install -g github:hudsonrj/hatcli
 ```
 
-### Configuração recomendada (api.hatkg.com)
-
-O provedor padrão está configurado para usar a API da `api.hatkg.com`:
-
-```ini
-# .env
-DEFAULT_PROVIDER=ollama
-DEFAULT_MODEL=llama3.2:1b
-OLLAMA_BASE_URL=https://api.hatkg.com
-OLLAMA_MODEL=llama3.2:1b
-HATCLI_API_KEY=sua-chave-aqui
-MAX_TOKENS=4096
-TEMPERATURE=0.7
-```
-
-Para modelos mais capazes (35B com raciocínio, vision e tools):
-
-```ini
-DEFAULT_MODEL=qwen4:35b-a3b
-OLLAMA_MODEL=qwen4:35b-a3b
-```
-
-Modelos disponíveis na hatkg.com:
-- `llama3.2:1b` — rápido, texto e ferramentas
-- `qwen4:35b-a3b` — 35B, texto, ferramentas, imagens e raciocínio (thinking)
-- `qwen4:35b-a3b-maxctx` — contexto estendido (1M tokens)
-- `qwen4:35b-a3b-maxctx-omb-64k` — versão otimizada
-
-Para usar provedores alternativos, defina `DEFAULT_PROVIDER=openai` ou `anthropic` com suas respectivas chaves.
-
----
-
-## ⚡ Uso rápido
+Sem Node:
 
 ```bash
-# Pergunta única (CLI)
-hatcli ask "Crie uma função Python que calcula fibonacci"
-
-# Modo interativo (CLI)
-hatcli chat
-hatcli chat --sessao meu-projeto
-
-# Interface visual (TUI)
-hatcli tui
-
-# Listar e executar skills
-hatcli skill list
-hatcli skill run calcular "2 + 3 * 4"
-hatcli skill run git_status
-
-# Listar e executar agentes
-hatcli agent list
-hatcli agent run coder "Refatore este arquivo"
-hatcli agent run revisor "def foo(): pass"
-hatcli agent run arquiteto "Projete uma API REST"
-hatcli agent run testador "Gere testes para a função soma"
-
-# Verificar saúde da instalação
-hatcli doctor
-
-# Inicializar um novo projeto
-hatcli init meu-projeto
-
-# Configuração interativa
-hatcli config-setup
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.sh | bash
+# Windows (PowerShell)
+iwr -useb https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
+# ou com pipx
+pipx install git+https://github.com/hudsonrj/hatcli.git
 ```
 
----
+## Começando
 
-## 🧠 Funcionalidades principais
-
-### 1. Múltiplos provedores de LLM
-- **OpenAI** e APIs compatíveis (Groq, Together, etc.)
-- **Anthropic** (Claude)
-- **Ollama** (modelos locais)
-
-Configure em `DEFAULT_PROVIDER` no arquivo `.env`.
-
-### 2. Skills (ferramentas especializadas)
-
-Skills são funções Python expostas ao LLM via function calling.
-
-| Skill | Descrição |
-|-------|-----------|
-| `ola` | Saudação de exemplo |
-| `contar_palavras` | Conta palavras e caracteres |
-| `inverter` | Inverte uma string |
-| `maiusculo` | Converte para maiúsculas |
-| `data_hora` | Data e hora atual |
-| `calcular` | Expressão matemática simples |
-| `listar_diretorio` | Lista conteúdo de um diretório |
-| `git_status` | Estado do repositório Git |
-| `git_log` | Histórico de commits |
-| `git_diff` | Diferenças não commitadas |
-| `git_branch` | Branches locais |
-| `git_commit "msg"` | Commit com mensagem |
-
-### 3. Ferramentas nativas (chamadas pelo LLM)
-- `run_shell` — executa comando de shell
-- `read_file` — lê arquivo
-- `write_file` — escreve arquivo
-- `list_files` — lista arquivos (glob)
-- `grep_files` — busca texto em arquivos
-
-### 4. Agentes (assistentes especializados)
-
-| Agente | Descrição |
-|--------|-----------|
-| `geral` | Assistente de propósito geral |
-| `coder` | Programador sênior |
-| `pesquisador` | Pesquisa e resumos |
-| `revisor` | Revisa código (bugs, segurança, code smells) |
-| `arquiteto` | Arquitetura de software e design de sistemas |
-| `testador` | Qualidade de software e criação de testes |
-
-### 5. Memória de sessão
-
-Salve e retome conversas no modo interativo:
-
-```
-/session novo projeto-x    # cria uma nova sessão
-/session usar projeto-x    # carrega uma sessão existente
-/session list              # lista sessões salvas
-/session salvar            # salva a sessão ativa
-/session deletar projeto-x # remove uma sessão
+```bash
+hatcli setup     # provedor, chave e modelo (grava em ~/.hatcli/.env)
+hatcli doctor    # testa a conexão
+hatcli           # abre a interface visual na pasta atual
 ```
 
-Também: `hatcli chat --sessao projeto-x`
+## Uso
 
-### 6. Contexto de arquivos (@arquivo)
-
-Inclua arquivos na conversa:
-
-```
-@src/main.py Explique o que este código faz e sugira melhorias.
-```
-
-### 7. Validação de segurança
-
-Comandos perigosos são bloqueados automaticamente:
-- `rm -rf /` e `rm -rf ~`
-- Fork bombs
-- `mkfs`, `dd` em dispositivos
-- `chmod 777` recursivo na raiz
-- Desligamento/reinício do sistema
-- `curl ... \| bash` (pipe remoto para shell)
-
-### 8. Sistema de plugins dinâmicos
-
-Coloque arquivos `.py` nas pastas `skills_custom/` e `agents_custom/` e eles serão carregados automaticamente.
-
----
-
-## 📁 Estrutura do repositório
-
-```
-hatcli/
-├── hatcli/                 # código-fonte
-│   ├── __init__.py
-│   ├── cli.py              # ponto de entrada (Typer)
-│   ├── config.py           # leitura de .env
-│   ├── provider.py         # interface base de provedores LLM
-│   ├── openai_provider.py
-│   ├── anthropic_provider.py
-│   ├── ollama_provider.py  # modelo local
-│   ├── tools.py            # 5 ferramentas nativas
-│   ├── chat.py             # motor de conversa (CLI)
-│   ├── security.py         # validação de comandos perigosos
-│   ├── context.py          # processamento de @arquivo
-│   ├── plugins.py          # sistema de plugins dinâmicos
-│   ├── session.py          # memória de sessão (JSON)
-│   ├── tui/                # interface visual (Textual)
-│   │   ├── __init__.py
-│   │   └── app.py          # aplicação TUI principal
-│   ├── skills/             # sistema de skills
-│   │   ├── base.py
-│   │   ├── registry.py
-│   │   ├── builtin.py      # skills built-in
-│   │   └── git_skills.py   # skills de Git
-│   └── agents/             # sistema de agentes
-│       ├── base.py
-│       ├── registry.py
-│       └── builtin.py      # agentes built-in
-├── skills_custom/          # suas skills customizadas
-├── agents_custom/          # seus agentes customizados
-├── .env.example
-├── .env
-├── .gitignore
-├── pyproject.toml
-├── LICENSE
-├── CONTRIBUTING.md
-└── README.md
+```bash
+hatcli                                      # interface visual
+hatcli chat                                 # chat em modo texto
+hatcli ask "explique este erro"             # pergunta única
+git diff | hatcli ask "revise estas mudanças"
+hatcli agent run revisor "@src/app.py"      # agente especializado
+hatcli model use especialista-docker "como reduzir a imagem?"
+hatcli models                               # modelos do provedor
 ```
 
----
+### Dentro da conversa
 
-## 🛠️ Criando suas próprias skills e agentes
+| Atalho | O que faz |
+|---|---|
+| `/` | menu de comandos (`/help` mostra todos) |
+| `@arquivo` | anexa um arquivo, com autocompletar |
+| `enter` / `ctrl+j` | envia / quebra linha |
+| `↑` `↓` | histórico de mensagens |
+| `ctrl+p` | paleta de comandos |
+| `ctrl+o` | retomar conversa |
+| `ctrl+n` | conversa nova |
+| `ctrl+t` | tema claro/escuro |
+| `esc` | interrompe a resposta |
 
-Exemplo de skill customizada (`skills_custom/minha_skill.py`):
+As conversas são salvas automaticamente em `~/.hatcli/sessions`.
+
+## Modos de execução
+
+`shift+tab` alterna entre eles (ou `/mode`, `--mode`, `--plan`, `--auto`):
+
+| Modo | O que faz |
+| --- | --- |
+| `plan` | só lê e propõe um plano numerado; as ferramentas que alteram nem aparecem para o modelo |
+| `ask` | pergunta antes de editar ou rodar comandos (padrão) |
+| `edits` | edita arquivos sozinho; comandos ainda perguntam |
+| `auto` | executa tudo sozinho; a lista de bloqueio (`rm -rf /`, `mkfs`...) continua valendo |
+
+Agentes e rotinas podem declarar `mode:`, mas só para **restringir**: nunca ampliam o modo escolhido por você.
+`/undo` desfaz o último pedido (arquivos editados e mensagens; comandos de terminal não são revertidos).
+
+## Contexto e sessões
+
+- `hatcli -c` continua a última conversa da pasta; `hatcli -r <nome>` ou `/resume` retoma outra.
+- `/context` mostra o uso da janela; `/compact [foco]` resume a conversa preservando decisões, erros em aberto, o plano e os
+  últimos arquivos lidos. Perto de 75% isso acontece sozinho, e resultados antigos de ferramentas são podados antes do envio.
+- `/memory` guarda fatos do projeto (`~/.hatcli/projects/`), lidos em toda conversa; o modelo também pode anotar com `remember`.
+- `HATCLI.md`, `AGENTS.md` ou `CLAUDE.md` na pasta entram como instruções do projeto.
+- Em tarefas longas o modelo mantém uma lista de passos (`/todo`) que sobrevive à compactação.
+
+## Paralelismo, rotinas e agentes
+
+- `/parallel tarefa 1 | tarefa 2`, ou a ferramenta `spawn_agents`: subagentes só de leitura, cada um com contexto limpo, devolvendo um resumo.
+  Leituras independentes pedidas juntas também rodam em paralelo.
+- Rotinas são pedidos salvos em `~/.hatcli/routines/<nome>.md`, com vários passos (`---`) e passos `parallel:`:
+  `hatcli routine new|list|run`, `/routine ...`. `hatcli routine schedule <nome> "0 8 * * 1-5"` agenda no cron (Linux/macOS)
+  para rodar na pasta atual, sem ninguém para aprovar: por isso o modo padrão é `plan`.
+- `hatcli agent create <nome> "<o que faz>"` cria um agente especialista (o modelo redige o prompt; edite o `.md` em
+  `~/.hatcli/agents/`). Especialistas com base de conhecimento (RAG) continuam em `hatcli model create`.
+
+## Skills
+
+Padrão aberto `SKILL.md` (as da Anthropic, do Claude Code ou de qualquer repositório):
+`hatcli skill import <pasta | URL do GitHub>`. Só nome e descrição entram no prompt; o corpo é carregado quando o modelo usa a skill.
+Também são lidas `~/.hatcli/skills/` e, se existirem, `~/.claude/skills/` (desligue com `HATCLI_CLAUDE_SKILLS=0`).
+Importar não executa nada, e `allowed-tools` é ignorado: skill nenhuma se autoaprova.
+
+## Provedores
+
+`/provider` troca na hora; `hatcli setup` guarda as chaves.
+
+| Provedor | Como entra |
+| --- | --- |
+| `hatkg` (padrão) | servidor da HAT, `HATCLI_API_KEY` |
+| `openai`, `anthropic`, `grok` | chave de API (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`) |
+| `claude-cli`, `codex-cli` | sua **assinatura**, usando o CLI oficial (`claude`, `codex`) que você já instalou e logou |
+
+Nos provedores `*-cli` a hatcli só executa o CLI como processo filho, em modo conversa e **sem** as ferramentas da hatcli;
+ela não lê nem copia o seu login. Confira os termos do seu plano antes de usar.
+
+## Mapa do código (graft)
+
+[Graft](https://github.com/trailhq/Trail-Code) mapeia símbolos e chamadas do projeto, offline e sem chave. A hatcli o instala
+em `~/.hatcli/tools` (em segundo plano, sem scripts de instalação, portanto sem a telemetria dele; `HATCLI_NO_GRAFT=1` desliga)
+e o cache fica em `~/.hatcli/graph`, nunca dentro do projeto. O modelo ganha `code_search`, `code_outline`, `code_callers`
+e `code_map`. Manual: `hatcli graph install|build|ask|map`.
+
+## Segurança
+
+- Rodar comandos e alterar arquivos **pede sua autorização** (`/yolo` ou `--yes` desligam a pergunta).
+- Ler arquivos fora da pasta atual ou arquivos de segredos (`.env`, chaves SSH) também pede.
+- Uma lista de bloqueio recusa comandos destrutivos óbvios. Ela pega acidentes, mas não substitui ler o que você autoriza.
+- O `.env` e os plugins de um projeto só são carregados depois de `hatcli trust` naquela pasta.
+- `hatcli ask` sem terminal (pipes, CI) não altera nada, a menos que receba `--yes`.
+
+## Configuração
+
+`~/.hatcli/.env` (variáveis de ambiente têm prioridade):
+
+| Variável | Uso |
+|---|---|
+| `DEFAULT_PROVIDER` | `ollama` (padrão), `openai` ou `anthropic` |
+| `DEFAULT_MODEL` / `OLLAMA_MODEL` | modelo |
+| `HATCLI_API_KEY` | chave da api.hatkg.com |
+| `OLLAMA_BASE_URL` | servidor Ollama (`http://localhost:11434` para local) |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL` | OpenAI e compatíveis |
+| `ANTHROPIC_API_KEY` | Claude |
+| `MAX_TOKENS`, `TEMPERATURE` | geração |
+| `HATCLI_NUM_CTX` | janela de contexto no Ollama (16384) |
+| `HATCLI_TIMEOUT` | espera máxima em segundos (600) |
+| `HATCLI_SKILL_TOOLS=all` | expõe todas as skills ao modelo |
+| `HATCLI_THEME=light` | tema claro |
+
+Modelos pequenos como `llama3.2:1b` são rápidos, mas erram ao usar ferramentas. Para programar, prefira um modelo maior, como `qwen4:35b-a3b`.
+
+## Especialistas
+
+Um especialista junta modelo base, instruções, regras, skills e documentos. A cada pergunta, só os trechos relevantes dos documentos são enviados.
+
+```bash
+hatcli model list
+hatcli model create meu-especialista "Segurança em Python" --base qwen4:35b-a3b
+hatcli model rag-add meu-especialista ./docs      # texto ou PDF
+hatcli chat --model meu-especialista
+```
+
+## Estendendo
+
+Skills em `~/.hatcli/skills/*.py` e agentes em `~/.hatcli/agents/*.py` (ou nas pastas `skills_custom/` e `agents_custom/` de um projeto confiável).
 
 ```python
 from hatcli.skills.registry import skill_registry
 
-def minha_skill(args: str) -> str:
-    return f"Você digitou: {args}"
-
-skill_registry.register(
-    "minha_skill",
-    "Minha skill personalizada.",
-    minha_skill,
-)
+skill_registry.register("eco", "Repete o texto.", lambda args: args, safe=True)
 ```
 
-Exemplo de agente customizado (`agents_custom/meu_agente.py`):
+Sem `safe=True`, a hatcli pede autorização antes de o modelo usar a skill.
 
 ```python
 from hatcli.agents.registry import agent_registry
 
-def meu_agente(mensagem: str) -> str:
-    return f"Resposta do meu agente: {mensagem}"
-
-agent_registry.register(
-    "meu_agente",
-    "Meu agente personalizado.",
-    "Você é um assistente especializado.",
-    meu_agente,
-)
+agent_registry.register("poeta", "Responde em versos.", "Responda sempre em versos.")
 ```
 
----
-
-## 🎯 Modelos Customizados (especialistas por tópico)
-
-Crie modelos especializados combinando modelo base + system prompt personalizado + arquivos de contexto + skills específicas + regras de comportamento.
-
-### Criar um modelo
+## Desenvolvimento
 
 ```bash
-# Criação interativa
-hatcli model create meu-especialista "Especialista em segurança Python" --base qwen4:35b-a3b
-
-# Lista modelos
-hatcli model list
-
-# Usa um modelo (mensagem única)
-hatcli model use meu-especialista "revise este código"
-
-# Chat interativo com o modelo
-hatcli chat --model meu-especialista
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
 ```
 
-### Adicionar RAG (busca em documentos)
-
-O RAG indexa documentos e injeta automaticamente as partes relevantes no contexto antes de gerar a resposta:
-
-```bash
-# Adiciona um arquivo ao índice RAG do modelo
-hatcli model rag-add meu-especialista documentacao.pdf
-
-# Adiciona um diretório inteiro
-hatcli model rag-add meu-especialista ./docs/
-
-# Lista modelos (mostra quais têm RAG)
-hatcli model list
-```
-
-### Exportar e importar modelos
-
-```bash
-# Exporta para JSON
-hatcli model export meu-especialista meu-especialista.json
-
-# Importa de JSON
-hatcli model import meu-especialista.json
-```
-
-### Modelos de exemplo incluídos
-
-O repositório inclui dois modelos prontos:
-
-| Nome | Modelo Base | Especialidade | RAG |
-|------|-------------|---------------|-----|
-| `revisor-python` | qwen4:35b-a3b | Revisão de código Python (PEP 8, segurança, testes) | ✓ |
-| `especialista-docker` | llama3.2:1b | Docker, containers e orquestração | ✓ |
-
----
-
-## 🧠 Skills Avançadas (Superpowers, FundSkills, Skill Creator)
-
-### FundSkills (12 habilidades fundamentais)
-Habilidades essenciais para operação autônoma: ler/escrever arquivos, executar comandos, buscar texto, criar projetos, calcular, data/hora, etc.
-
-### Superpowers (15 skills em 4 grupos)
-Inspirado no Superpowers de Jesse Vincent:
-
-| Grupo | Skills |
-|-------|--------|
-| **Process** | brainstorming, writing-plans, executing-plans, subagent-driven-development, dispatching-parallel-agents |
-| **Quality** | test-driven-development, systematic-debugging, verification-before-completion |
-| **Review & Git** | requesting-code-review, receiving-code-review, using-git-worktrees, finishing-a-development-branch |
-| **Meta** | using-superpowers, writing-skills, diagnosing-superpowers |
-
-### Skill Creator
-Cria novas skills de forma iterativa:
-
-```bash
-# Etapa 1: Captura a intenção
-hatcli skill run skill_creator_interview ""
-
-# Etapa 2: Escreve a skill (forneça JSON com nome, descricao, funcao, quando_usar)
-hatcli skill run skill_creator_write '{"nome": "minha-skill", "descricao": "Faz X", "quando_usar": "quando Y"}'
-
-# Etapa 3: Testa com prompts
-hatcli skill run skill_creator_test '{"nome_skill": "minha-skill", "prompts_de_teste": ["teste 1", "teste 2"]}'
-
-# Etapa 4: Avaliação quantitativa
-hatcli skill run skill_creator_evaluate '{"nome_skill": "minha-skill", "casos_teste": [{"entrada": "X", "esperado": "Y"}]}'
-
-# Etapa 5: Melhora baseado em feedback
-hatcli skill run skill_creator_improve '{"nome_skill": "minha-skill", "feedback": "precisa de Z", "nova_funcao": "def minha_skill(args): ..."}'
-```
-
----
-
-## 📄 Licença
+## Licença
 
 MIT

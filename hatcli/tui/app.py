@@ -1,585 +1,523 @@
-"""Aplicação TUI principal da hatcli usando Textual.
-
-Interface profissional no estilo OpenCode com:
-- Sidebar de navegação (sessões, skills, agentes)
-- Área principal de chat com histórico e streaming
-- Barra de entrada na parte inferior
-- Barra de status com provedor, modelo, sessão
-- Painel de ferramentas executando
-- Temas claro/escuro
-- Atalhos de teclado
-"""
+"""TUI da hatcli (Textual)."""
 
 from __future__ import annotations
 
-import asyncio
+import os
+import re
+import subprocess
+import threading
+import time
+from concurrent.futures import Future
+from pathlib import Path
 from typing import Optional
 
+from rich.text import Text
+from textual import work
 from textual.app import App, ComposeResult
-from textual.containers import Container, Horizontal, Vertical, ScrollableContainer
-from textual.widgets import (
-    Header,
-    Footer,
-    Input,
-    Static,
-    Button,
-    ListView,
-    ListItem,
-    Label,
-    Select,
-    TabbedContent,
-    TabPane,
-    Markdown,
-    Switch,
-)
-from textual.reactive import reactive
 from textual.binding import Binding
-from textual.message import Message
-from rich.markdown import Markdown as RichMarkdown
-from rich.syntax import Syntax
-from rich.panel import Panel
-from rich.console import Group
+from textual.containers import Horizontal, VerticalScroll
+from textual.theme import Theme
+from textual.widgets import OptionList, Static, TextArea
+from textual.widgets.option_list import Option
 
-from ..config import CONFIG
-from ..provider import get_provider, LLMMessage, LLMTool
-from ..tools import TOOL_DEFS, execute_tool, NATIVE_TOOLS
-from ..security import security_policy
-from ..context import inject_context
-from ..skills.registry import skill_registry
-from ..agents.registry import agent_registry
-from ..session import list_sessions, save_session, load_session, delete_session, SESSIONS_DIR
-from ..plugins import load_skills_from_folder, load_agents_from_folder
+from .. import __version__, commands, plugins, ui
+from ..config import CONFIG, PROVIDERS
+from ..engine import Engine, Events
+from ..models.registry import model_registry
+from ..provider import ProviderError
+from ..security import Permissions
+from ..session import list_sessions, session_title
+from ..skills import skill_registry
+from .screens import Permission, Picker
+from .widgets import AssistantMessage, Notice, PlanCard, Prompt, ToolCard, UserMessage, file_matches
 
-# Carrega plugins customizados na inicialização
-load_skills_from_folder("skills_custom")
-load_agents_from_folder("agents_custom")
-
-
-class ToolCallWidget(Static):
-    """Widget que exibe uma chamada de ferramenta em execução."""
-
-    def __init__(self, tool_name: str, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.tool_name = tool_name
-        self.status = "executando"
-        self.result: Optional[str] = None
-
-    def update_status(self, status: str, result: Optional[str] = None) -> None:
-        self.status = status
-        self.result = result
-        if status == "executando":
-            self.update(f"[dim yellow]⟳[/dim yellow] {self.tool_name}...")
-        elif status == "ok":
-            self.update(f"[green]✓[/green] {self.tool_name}")
-        else:
-            self.update(f"[red]✗[/red] {self.tool_name}")
+DARK = Theme(
+    name="hatcli", dark=True, primary=ui.ACCENT, secondary="#bb9af7", accent=ui.ACCENT,
+    background="#0f1117", surface="#171a23", panel="#2a2f42", foreground="#c8d0ea",
+    success=ui.OK, warning=ui.WARN, error=ui.ERR,
+)
+LIGHT = Theme(
+    name="hatcli-light", dark=False, primary="#2e5cc5", secondary="#7847bd", accent="#2e5cc5",
+    background="#fbfbfd", surface="#eef0f6", panel="#c9cfdf", foreground="#232738",
+    success="#33761c", warning="#8c5a00", error="#b3261e",
+)
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
-class ChatMessage(Static):
-    """Uma mensagem de chat no histórico."""
+class UIEvents(Events):
+    """Leva os eventos da thread do motor para a interface."""
 
-    def __init__(self, role: str, content: str, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.role = role
-        self.content = content
-        self._render()
+    def __init__(self, app: "HatTUIApp") -> None:
+        self.app = app
 
-    def _render(self) -> None:
-        if self.role == "user":
-            self.update(f"[bold green]Você:[/bold green]\n{self.content}")
-            self.styles.margin = (1, 0, 1, 2)
-        elif self.role == "assistant":
-            self.update(f"[bold cyan]hatcli:[/bold cyan]\n{self.content}")
-            self.styles.margin = (1, 0, 1, 2)
-        elif self.role == "tool":
-            self.update(f"[bold yellow]🔧 Ferramenta:[/bold yellow]\n{self.content}")
-            self.styles.margin = (1, 0, 1, 2)
-        elif self.role == "system":
-            self.update(f"[dim]System: {self.content}[/dim]")
-            self.styles.margin = (0, 0, 0, 2)
-            self.styles.display = "none"
+    def _call(self, fn, *args) -> None:
+        if not self.app.is_running:
+            return
+        try:
+            self.app.call_from_thread(fn, *args)
+        except RuntimeError:  # o app está fechando
+            pass
+
+    def text(self, chunk: str) -> None:
+        self.app.pending.append(chunk)
+
+    def thinking(self, chunk: str) -> None:
+        self.app.activity = "raciocinando"
+
+    def step_end(self, text: str) -> None:
+        self._call(self.app.finish_step, text)
+
+    def tool_start(self, call_id: str, name: str, summary: str) -> None:
+        self._call(self.app.add_tool, call_id, name, summary)
+
+    def tool_end(self, call_id: str, ok: bool, output: str) -> None:
+        self._call(self.app.end_tool, call_id, ok, output)
+
+    def notice(self, message: str) -> None:
+        self._call(self.app.notice, message)
+
+    def plan(self, items: list) -> None:
+        self._call(self.app.show_plan, items)
 
 
 class HatTUIApp(App):
-    """Aplicação TUI da hatcli."""
-
-    CSS = """
-    Screen {
-        layout: vertical;
-    }
-
-    #header {
-        dock: top;
-        height: 3;
-        background: $surface;
-        color: $text;
-        padding: 0 1;
-    }
-
-    #status-bar {
-        dock: bottom;
-        height: 1;
-        background: $surface;
-        color: $text-muted;
-        padding: 0 1;
-    }
-
-    #main-container {
-        layout: horizontal;
-        height: 1fr;
-    }
-
-    #sidebar {
-        width: 30;
-        background: $surface-lighten-1;
-        padding: 1;
-        border-right: vkey $border;
-    }
-
-    #sidebar-title {
-        text-align: center;
-        text-style: bold;
-        margin-bottom: 1;
-        color: $primary;
-    }
-
-    #sidebar-section {
-        margin-bottom: 1;
-    }
-
-    #sidebar-section-title {
-        text-style: bold;
-        color: $text-muted;
-        margin-bottom: 1;
-    }
-
-    #chat-area {
-        width: 1fr;
-        layout: vertical;
-        padding: 1;
-    }
-
-    #chat-history {
-        width: 1fr;
-        height: 1fr;
-        overflow-y: auto;
-        padding: 1;
-        border: none;
-    }
-
-    #input-container {
-        dock: bottom;
-        height: 5;
-        layout: horizontal;
-        padding: 1;
-    }
-
-    #message-input {
-        width: 1fr;
-        margin-right: 1;
-    }
-
-    #send-button {
-        width: 12;
-    }
-
-    #tools-panel {
-        dock: right;
-        width: 0;
-        height: 1fr;
-        background: $surface-lighten-1;
-        border-left: vkey $border;
-        overflow-y: auto;
-    }
-
-    #tools-panel.visible {
-        width: 40;
-    }
-
-    .skill-item, .agent-item, .session-item {
-        padding: 0 1;
-        margin: 0 0 1 0;
-        background: $surface;
-        border: none;
-        color: $text;
-    }
-
-    .skill-item:hover, .agent-item:hover, .session-item:hover {
-        background: $primary-lighten-3;
-    }
-
-    .skill-item.selected, .agent-item.selected, .session-item.selected {
-        background: $primary;
-        color: $text-primary;
-    }
-
-    .tool-widget {
-        margin: 1 0;
-        padding: 1;
-        background: $surface;
-        border: solid $border;
-    }
-    """
+    TITLE = "hatcli"
+    CSS_PATH = "app.tcss"
+    ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
-        Binding("ctrl+q", "quit", "Sair", show=True),
-        Binding("ctrl+l", "clear", "Limpar", show=True),
-        Binding("ctrl+s", "save_session", "Salvar sessão", show=True),
-        Binding("ctrl+n", "new_session", "Nova sessão", show=True),
-        Binding("tab", "focus_next", "Próximo", show=False),
-        Binding("f1", "toggle_theme", "Tema", show=True),
-        Binding("f2", "toggle_tools", "Ferramentas", show=True),
-        Binding("ctrl+enter", "send_message", "Enviar", show=True),
+        Binding("escape", "interrupt", "Interromper", show=False),
+        Binding("ctrl+c", "ctrl_c", "Sair", show=False, priority=True),
+        Binding("ctrl+q", "quit", "Sair", show=False),
+        Binding("ctrl+p", "palette", "Comandos", show=False, priority=True),
+        Binding("ctrl+o", "sessions", "Sessões", show=False, priority=True),
+        Binding("ctrl+n", "command('/new')", "Nova conversa", show=False, priority=True),
+        Binding("ctrl+t", "toggle_theme", "Tema", show=False, priority=True),
+        Binding("shift+tab", "cycle_mode", "Modo", show=False, priority=True),
+        Binding("f1", "command('/help')", "Ajuda", show=False),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, provider=None, session_name: Optional[str] = None,
+                 custom_model: Optional[str] = None, mode: str = "") -> None:
         super().__init__()
-        self.provider = get_provider(CONFIG)
-        self.session_name: Optional[str] = None
-        self.messages: list[LLMMessage] = [
-            LLMMessage(
-                role="system",
-                content=CONFIG.system_prompt
-                or "Você é a hatcli, uma ferramenta de programação útil, direta e em português.",
-            )
-        ]
-        self.is_streaming = False
-        self.current_stream_content = ""
-        self.stream_message_widget: Optional[ChatMessage] = None
-        self.tool_widgets: dict[str, ToolCallWidget] = {}
+        self.engine = Engine(
+            provider=provider, session_name=session_name, custom_model=custom_model,
+            permissions=Permissions(mode or "ask", self._confirm),
+        )
+        self.plan_card: Optional[PlanCard] = None
+        self.pending: list[str] = []
+        self.live: Optional[AssistantMessage] = None
+        self.live_text = ""
+        self.cards: dict[str, ToolCard] = {}
+        self.busy = False
+        self.activity = ""
+        self.started = 0.0
+        self.ticks = 0
+        self.turn: Optional[threading.Thread] = None
+        self.waiting: Optional[Future] = None
+        self.menu_values: list[tuple[str, str]] = []
+        self.last_ctrl_c = 0.0
+        try:
+            self.branch = subprocess.run(
+                ["git", "branch", "--show-current"], capture_output=True, text=True, timeout=3
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            self.branch = ""
 
+    # ------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
-        yield Static("hatcli", id="header", classes="header")
-        yield Static(id="status-bar")
-
-        with Horizontal(id="main-container"):
-            # Sidebar
-            with Vertical(id="sidebar"):
-                yield Label("hatcli", id="sidebar-title")
-                yield Label("Sessões", classes="sidebar-section-title")
-                yield ListView(id="session-list", classes="sidebar-section")
-                yield Label("Skills", classes="sidebar-section-title")
-                yield ListView(id="skill-list", classes="sidebar-section")
-                yield Label("Agentes", classes="sidebar-section-title")
-                yield ListView(id="agent-list", classes="sidebar-section")
-
-            # Área principal de chat
-            with Vertical(id="chat-area"):
-                yield ScrollableContainer(id="chat-history")
-                with Horizontal(id="input-container"):
-                    yield Input(placeholder="Digite sua mensagem... (Ctrl+Enter para enviar)", id="message-input")
-                    yield Button("Enviar", id="send-button", variant="primary")
-
-            # Painel de ferramentas (inicialmente oculto)
-            with Vertical(id="tools-panel"):
-                yield Label("Ferramentas", classes="sidebar-section-title")
-                yield ScrollableContainer(id="tools-list")
-
-        yield Footer()
+        yield Static(id="topbar")
+        yield VerticalScroll(id="chat", can_focus=False)
+        yield OptionList(id="menu")
+        with Horizontal(id="composer"):
+            yield Static("›", id="mark")
+            yield Prompt(id="prompt", placeholder="Peça algo, use / para comandos ou @ para anexar arquivos")
+        yield Static(id="status")
+        yield Static("enter envia · shift+tab modo · ctrl+j nova linha · ctrl+p comandos · ctrl+o sessões · esc interrompe",
+                     id="hints")
 
     def on_mount(self) -> None:
-        """Inicializa a aplicação após o montagem."""
-        self._update_status_bar()
-        self._load_sessions()
-        self._load_skills()
-        self._load_agents()
-        self._add_system_message("Bem-vindo à hatcli! Digite sua mensagem ou use @arquivo para incluir contexto.")
-        self.query_one("#message-input", Input).focus()
+        self.register_theme(DARK)
+        self.register_theme(LIGHT)
+        self.theme = "hatcli-light" if CONFIG.theme.endswith("light") else "hatcli"
+        self.query_one("#menu", OptionList).can_focus = False
+        self.set_interval(0.1, self._tick)
+        self.render_history()
+        self._update_bars()
+        for problem in CONFIG.validate():
+            self.notice(f"{problem}. Saia e rode: hatcli setup", error=True)
+        if plugins.untrusted_plugins():
+            self.notice("Este projeto tem plugins que não foram carregados. Se confia nele, rode: hatcli trust")
+        self.query_one(Prompt).focus()
 
-    # ------------------------------------------------------------------ #
-    # Atualização de status
-    # ------------------------------------------------------------------ #
-    def _update_status_bar(self) -> None:
-        status = f"Provedor: {CONFIG.provider} | Modelo: {CONFIG.model}"
-        if self.session_name:
-            status += f" | Sessão: {self.session_name}"
-        self.query_one("#status-bar", Static).update(status)
+    def _welcome(self) -> Static:
+        text = Text(justify="center")
+        text.append(ui.LOGO + "\n\n", style=f"bold {ui.ACCENT}")
+        text.append("Seu assistente de programação no terminal\n\n", style="bold")
+        for key, what in (("/help", "ver os comandos"), ("@arquivo", "anexar um arquivo"),
+                          ("/expert", "ativar um especialista"), ("/model", "trocar de modelo")):
+            text.append(f"{key:>9}", style=ui.ACCENT)
+            text.append(f"  {what:<24}\n", style=ui.MUTED)
+        return Static(text, id="welcome")
 
-    # ------------------------------------------------------------------ #
-    # Carregamento de listas
-    # ------------------------------------------------------------------ #
-    def _load_sessions(self) -> None:
-        list_view = self.query_one("#session-list", ListView)
-        list_view.clear()
-        for nome in list_sessions():
-            list_view.append(ListItem(Label(nome, classes="session-item")))
+    def _update_bars(self) -> None:
+        home = str(Path.home())
+        top = Text()
+        top.append("◆ hatcli", style=f"bold {ui.ACCENT}")
+        top.append(f" {__version__}   {ui.short_path(os.getcwd(), home)}")
+        if self.branch:
+            top.append(f"  ⎇ {self.branch}")
+        self.query_one("#topbar", Static).update(top)
 
-    def _load_skills(self) -> None:
-        list_view = self.query_one("#skill-list", ListView)
-        list_view.clear()
-        for skill in skill_registry.list():
-            list_view.append(ListItem(Label(skill.name, classes="skill-item")))
+        engine = self.engine
+        status = Text()
+        if self.busy:
+            frame = SPINNER[self.ticks % len(SPINNER)]
+            status.append(f"{frame} {self.activity} {time.monotonic() - self.started:.0f}s · esc interrompe  ",
+                          style=ui.WARN)
+        status.append(f"{engine.provider.config.provider}/{engine.model}")
+        if engine.custom_model:
+            status.append(f"  ★ {engine.custom_model.name}", style=ui.ACCENT)
+        mode = engine.permissions.mode
+        label, color = {"plan": ("PLANO", ui.OK), "ask": ("perguntar", ui.MUTED),
+                        "edits": ("editar", ui.WARN), "auto": ("⚠ AUTOMÁTICO", ui.ERR)}.get(mode, (mode, ui.MUTED))
+        status.append(f"  ⇥ {label}", style=color)
+        if not self.busy and len(engine.messages) > 2:
+            used, limit = engine.context_usage()
+            status.append(f"  · contexto {min(100, used * 100 // max(limit, 1))}%", style=ui.MUTED)
+        total = engine.usage["input"] + engine.usage["output"]
+        if total:
+            status.append(f"  · {total:,} tokens".replace(",", "."))
+        self.query_one("#status", Static).update(status)
 
-    def _load_agents(self) -> None:
-        list_view = self.query_one("#agent-list", ListView)
-        list_view.clear()
-        for agent in agent_registry.list():
-            list_view.append(ListItem(Label(agent.name, classes="agent-item")))
+    def _tick(self) -> None:
+        self.ticks += 1
+        self._flush()
+        if self.busy:
+            self._update_bars()
 
-    # ------------------------------------------------------------------ #
-    # Mensagens de chat
-    # ------------------------------------------------------------------ #
-    def _add_system_message(self, content: str) -> None:
-        history = self.query_one("#chat-history", ScrollableContainer)
-        history.mount(ChatMessage("system", content))
-        history.scroll_end()
+    # ------------------------------------------------------------ mensagens
+    @property
+    def chat(self) -> VerticalScroll:
+        return self.query_one("#chat", VerticalScroll)
 
-    def _add_user_message(self, content: str) -> None:
-        history = self.query_one("#chat-history", ScrollableContainer)
-        history.mount(ChatMessage("user", content))
-        history.scroll_end()
+    def add(self, widget) -> None:
+        for welcome in self.query("#welcome"):
+            welcome.remove()
+        follow = self.chat.scroll_y >= self.chat.max_scroll_y - 2
+        self.chat.mount(widget)
+        if follow:
+            self.chat.anchor()
 
-    def _add_assistant_message(self, content: str) -> None:
-        history = self.query_one("#chat-history", ScrollableContainer)
-        history.mount(ChatMessage("assistant", content))
-        history.scroll_end()
+    def notice(self, message: str, error: bool = False) -> None:
+        self.add(Notice(message, error))
 
-    def _add_tool_message(self, tool_name: str, content: str) -> None:
-        history = self.query_one("#chat-history", ScrollableContainer)
-        history.mount(ChatMessage("tool", f"{tool_name}: {content}"))
-        history.scroll_end()
-
-    def _start_stream(self) -> None:
-        """Inicia uma mensagem de streaming."""
-        self.is_streaming = True
-        self.current_stream_content = ""
-        history = self.query_one("#chat-history", ScrollableContainer)
-        self.stream_message_widget = Static("[bold cyan]hatcli:[/bold cyan]\n")
-        history.mount(self.stream_message_widget)
-        history.scroll_end()
-
-    def _stream_chunk(self, chunk: str) -> None:
-        """Adiciona um chunk ao streaming atual."""
-        if not self.is_streaming or self.stream_message_widget is None:
+    def _flush(self) -> None:
+        if not self.pending:
             return
-        self.current_stream_content += chunk
-        self.stream_message_widget.update(
-            f"[bold cyan]hatcli:[/bold cyan]\n{self.current_stream_content}"
-        )
-        self.stream_message_widget.scroll_end()
+        chunks, self.pending = self.pending, []
+        self.live_text += "".join(chunks)
+        self.activity = "respondendo"
+        if self.live is None:
+            self.live = AssistantMessage(self.live_text)
+            self.add(self.live)
+        else:  # espera a montagem: atualizar antes dela perderia o texto
+            self.live.call_after_refresh(self.live.update, self.live_text)
 
-    def _end_stream(self) -> None:
-        """Finaliza o streaming."""
-        self.is_streaming = False
-        self.stream_message_widget = None
+    def finish_step(self, text: str) -> None:
+        self._flush()
+        self.live, self.live_text = None, ""
 
-    # ------------------------------------------------------------------ #
-    # Eventos
-    # ------------------------------------------------------------------ #
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "message-input":
-            self._process_message(event.value)
+    def show_plan(self, items: list) -> None:
+        if self.plan_card is None or not self.plan_card.is_attached:
+            self.plan_card = PlanCard()
+            self.add(self.plan_card)
+        self.plan_card.show(items)
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "send-button":
-            input_widget = self.query_one("#message-input", Input)
-            self._process_message(input_widget.value)
+    def add_tool(self, call_id: str, name: str, summary: str) -> None:
+        card = ToolCard(name, summary)
+        self.cards[call_id] = card
+        self.activity = f"executando {ui.tool_label(name)}"
+        self.add(card)
 
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        """Handle selection in sidebar lists."""
-        widget = event.item.query_one(Label)
-        name = widget.renderable if hasattr(widget, "renderable") else str(widget)
-        list_id = event.list_view.id
+    def end_tool(self, call_id: str, ok: bool, output: str) -> None:
+        if card := self.cards.pop(call_id, None):
+            card.finish(ok, output)
+        self.activity = "pensando"
 
-        if list_id == "session-list":
-            self._load_session(name)
-        elif list_id == "skill-list":
-            input_widget = self.query_one("#message-input", Input)
-            input_widget.value = f"/skill {name} "
-            input_widget.focus()
-        elif list_id == "agent-list":
-            input_widget = self.query_one("#message-input", Input)
-            input_widget.value = f"/agent {name} "
-            input_widget.focus()
+    def render_history(self) -> None:
+        self.chat.remove_children()
+        calls: dict[str, ToolCard] = {}
+        widgets = []
+        for message in self.engine.messages:
+            if message.role == "user":
+                widgets.append(UserMessage(message.content.split("\n\n--- Conteúdo de @")[0]))
+            elif message.role == "assistant":
+                if message.content:
+                    widgets.append(AssistantMessage(message.content))
+                for call in message.tool_calls:
+                    card = ToolCard(call["name"], str(call.get("arguments", "")))
+                    calls[call["id"]] = card
+                    widgets.append(card)
+            elif message.role == "tool" and message.tool_call_id in calls:
+                card = calls[message.tool_call_id]
+                card.state = "fail" if message.content.startswith("ERRO") else "ok"
+                card.output = message.content.strip()
+        self.chat.mount_all(widgets or [self._welcome()])
+        if widgets:
+            self.chat.anchor()
 
-    # ------------------------------------------------------------------ #
-    # Processamento de mensagem
-    # ------------------------------------------------------------------ #
-    def _process_message(self, user_text: str) -> None:
-        if not user_text.strip():
+    # ------------------------------------------------------------ envio
+    def on_prompt_submitted(self, event: Prompt.Submitted) -> None:
+        text = event.text
+        prompt = self.query_one(Prompt)
+        if self.busy:
+            self.notify("Aguarde a resposta ou aperte esc para interromper.", severity="warning")
             return
-
-        input_widget = self.query_one("#message-input", Input)
-        input_widget.value = ""
-
-        # Processa contexto @arquivo
-        processed_text, refs = inject_context(user_text)
-        for ref in refs:
-            if ref.error:
-                self._add_system_message(f"Aviso: {ref.error}")
-
-        self._add_user_message(user_text)
-        self.messages.append(LLMMessage(role="user", content=processed_text))
-        self._update_status_bar()
-
-        # Executa a chamada ao LLM (assíncrono)
-        asyncio.create_task(self._run_llm_turn())
-
-    async def _run_llm_turn(self) -> None:
-        """Executa uma conversa completa com o LLM (com loop de tools)."""
-        max_tool_iterations = 10
-        for iteration in range(max_tool_iterations):
-            tools = self._build_tools()
-            try:
-                response = self.provider.chat(self.messages, tools=tools)
-            except Exception as exc:
-                self._add_system_message(f"Erro do provedor: {exc}")
-                return
-
-            if not response.tool_calls:
-                # Resposta final - streaming ou direto
-                content = response.content
-                if content:
-                    self._start_stream()
-                    # Simula streaming para visual
-                    for i in range(0, len(content), 20):
-                        chunk = content[i : i + 20]
-                        self._stream_chunk(chunk)
-                        await asyncio.sleep(0.01)
-                    self._end_stream()
-                self.messages.append(LLMMessage(role="assistant", content=content or ""))
-                self._save_session()
-                return
-
-            # Tem tool calls - executa
-            self.messages.append(
-                LLMMessage(
-                    role="assistant",
-                    content=response.content,
-                    tool_calls=response.tool_calls,
-                )
-            )
-
-            for tc in response.tool_calls:
-                name = tc.get("name") or ""
-                widget = ToolCallWidget(name)
-                self.tool_widgets[name] = widget
-                tools_panel = self.query_one("#tools-list", ScrollableContainer)
-                tools_panel.mount(widget)
-                self.query_one("#tools-panel").add_class("visible")
-
-                # Segurança para shell
-                if name == "run_shell":
-                    command = tc.get("arguments", {}).get("command", "")
-                    bloqueado, motivo = security_policy.check(command)
-                    if bloqueado:
-                        widget.update_status("bloqueado", motivo)
-                        self.messages.append(
-                            LLMMessage(
-                                role="tool",
-                                content=f"ERRO de segurança: {motivo}",
-                                tool_call_id=tc.get("id"),
-                            )
-                        )
-                        continue
-
-                widget.update_status("executando")
-                await asyncio.sleep(0.1)
-
-                if name.startswith("skill_"):
-                    resultado = skill_registry.run_tool(name, tc.get("arguments", {}))
-                else:
-                    resultado = execute_tool(name, tc.get("arguments", {}))
-
-                widget.update_status("ok", str(resultado)[:100])
-                self.messages.append(
-                    LLMMessage(
-                        role="tool",
-                        content=str(resultado),
-                        tool_call_id=tc.get("id"),
-                    )
-                )
-
-            # Loop continua para próxima iteração com resultados das tools
-
-    # ------------------------------------------------------------------ #
-    # Helpers
-    # ------------------------------------------------------------------ #
-    def _build_tools(self) -> list[LLMTool]:
-        all_defs = list(TOOL_DEFS)
-        all_defs.extend(skill_registry.to_tool_defs())
-        return self.provider.build_tools(all_defs)
-
-    def _save_session(self) -> None:
-        if self.session_name:
-            save_session(self.session_name, self.messages)
-
-    def _load_session(self, name: str) -> None:
-        loaded = load_session(name)
-        if loaded:
-            self.messages = loaded
-            self.session_name = name
-            self._refresh_chat()
-            self._update_status_bar()
+        prompt.remember(text)
+        prompt.text = ""
+        self._close_menu()
+        # "/caminho/arquivo explique" não é um comando
+        if text.startswith("/") and "/" not in text.split()[0][1:]:
+            self.run_command(text)
         else:
-            self.session_name = name
-            self.messages = [
-                LLMMessage(
-                    role="system",
-                    content=CONFIG.system_prompt
-                    or "Você é a hatcli, uma ferramenta de programação útil, direta e em português.",
-                )
-            ]
-            self._refresh_chat()
+            self.add(UserMessage(text))
+            self.send(text)
 
-    def _refresh_chat(self) -> None:
-        history = self.query_one("#chat-history", ScrollableContainer)
-        history.remove_children()
-        for msg in self.messages:
-            if msg.role == "system":
-                continue
-            history.mount(ChatMessage(msg.role, msg.content or ""))
-        history.scroll_end()
+    def run_command(self, line: str) -> None:
+        if self.busy:
+            self.notify("Aguarde a resposta terminar.", severity="warning")
+            return
+        out = commands.handle(self.engine, line)
+        if out.kind == "quit":
+            self.exit()
+        elif out.kind == "text":
+            self.add(AssistantMessage(out.text))
+        elif out.kind == "error":
+            self.notice(out.text, error=True)
+        elif out.kind == "reset":
+            self.render_history()
+            self.notify(out.text.replace("`", ""))
+        elif out.kind == "pick":
+            self.open_picker(out.arg)
+        elif out.kind == "work":
+            self.send("", work=out.work)
+        elif out.kind in ("agent", "ask"):
+            self.add(UserMessage(line))
+            self.send(out.text, agent=out.arg, instructions=out.instructions)
+        self._update_bars()
 
-    # ------------------------------------------------------------------ #
-    # Ações (bindings)
-    # ------------------------------------------------------------------ #
-    def action_new_session(self) -> None:
-        nome = f"sessao_{len(list_sessions()) + 1}"
-        self.session_name = nome
-        self.messages = [
-            LLMMessage(
-                role="system",
-                content=CONFIG.system_prompt
-                or "Você é a hatcli, uma ferramenta de programação útil, direta e em português.",
-            )
-        ]
-        self._refresh_chat()
-        self._update_status_bar()
-        self._load_sessions()
-        self._add_system_message(f"Nova sessão '{nome}' iniciada.")
+    def send(self, text: str, agent: str = "", instructions: str = "", work=None) -> None:
+        self.busy, self.activity, self.started = True, "pensando", time.monotonic()
+        self.pending, self.live, self.live_text = [], None, ""
+        events = UIEvents(self)
 
-    def action_save_session(self) -> None:
-        if not self.session_name:
-            self.action_new_session()
-        save_session(self.session_name, self.messages)
-        self._load_sessions()
-        self._add_system_message(f"Sessão '{self.session_name}' salva.")
+        def turn() -> None:
+            error = ""
+            try:
+                if work:
+                    result = work(events)
+                    events.text(result)
+                    events.step_end(result)
+                elif agent:
+                    result = self.engine.run_agent(agent, text, events)
+                    if self.engine.messages[-1].content != result:  # agente de plugin, sem LLM
+                        events.text(result)
+                        events.step_end(result)
+                else:
+                    self.engine.ask(text, events, instructions)
+            except (ProviderError, ValueError) as exc:
+                error = str(exc)
+            except Exception as exc:  # nunca derrubar a interface
+                error = f"Erro inesperado: {type(exc).__name__}: {exc}"
+            events._call(self._turn_done, error)
 
-    def action_clear(self) -> None:
-        history = self.query_one("#chat-history", ScrollableContainer)
-        history.remove_children()
-        self.messages = [
-            LLMMessage(
-                role="system",
-                content=CONFIG.system_prompt
-                or "Você é a hatcli, uma ferramenta de programação útil, direta e em português.",
-            )
-        ]
-        self._add_system_message("Conversa limpa.")
+        self.turn = threading.Thread(target=turn, daemon=True)
+        self.turn.start()
+        self._update_bars()
+
+    def _turn_done(self, error: str) -> None:
+        self.finish_step("")
+        for card in self.cards.values():
+            card.finish(False, "interrompido")
+        self.cards.clear()
+        self.busy = False
+        if error:
+            self.notice(error, error=True)
+        self._update_bars()
+
+    # ------------------------------------------------------------ permissão
+    def _confirm(self, name: str, summary: str) -> str:
+        """Chamado pela thread do motor: abre o modal e espera a resposta."""
+        answer: Future = Future()
+        self.waiting = answer
+
+        def show() -> None:
+            self.push_screen(Permission(name, summary), lambda r: answer.done() or answer.set_result(r or "no"))
+
+        try:
+            self.call_from_thread(show)
+        except RuntimeError:
+            return "no"
+        return answer.result()
+
+    # ------------------------------------------------------------ menu / e @
+    def _close_menu(self) -> None:
+        self.query_one("#menu", OptionList).remove_class("-open")
+        self.query_one(Prompt).menu_open = False
+        self.menu_values = []
+
+    def _suggestions(self) -> list[tuple[str, str, str]]:
+        """(texto a substituir, novo texto, descrição)"""
+        prompt = self.query_one(Prompt)
+        row, col = prompt.cursor_location
+        before = prompt.document.get_line(row)[:col]
+        if row == 0 and re.fullmatch(r"/[\w_]*", before):
+            found = [(before, f"{c} ", d) for c, d in commands.COMMANDS.items() if c.startswith(before)]
+            if len(before) > 1:
+                found += [(before, f"/{s.name} ", s.description)
+                          for s in skill_registry.list() if s.name.startswith(before[1:])]
+            return [] if len(found) == 1 and found[0][1].strip() == before else found
+        if match := re.search(r"(?:^|\s)@([^\s]*)$", before):
+            prefix = match.group(1)
+            paths = file_matches(prefix)
+            return [] if paths == [prefix] else [(f"@{prefix}", f"@{p}", "") for p in paths]
+        return []
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        self._refresh_menu()
+
+    def _refresh_menu(self) -> None:
+        found = self._suggestions()
+        if not found:
+            self._close_menu()
+            return
+        menu = self.query_one("#menu", OptionList)
+        menu.clear_options()
+        for _, new, detail in found[:40]:
+            label = Text(new.strip())
+            if detail:
+                label.append(f"  {detail[:70]}", style=ui.MUTED)
+            menu.add_option(Option(label))
+        menu.highlighted = 0
+        menu.add_class("-open")
+        self.query_one(Prompt).menu_open = True
+        self.menu_values = [(old, new) for old, new, _ in found[:40]]
+
+    def _accept(self, index: int, submit: bool = False) -> None:
+        old, new = self.menu_values[index]
+        prompt = self.query_one(Prompt)
+        row, col = prompt.cursor_location
+        self._close_menu()
+        prompt.replace(new, (row, col - len(old)), (row, col))
+        # comandos sem argumento executam direto no enter
+        if submit and new.strip() in ("/help", "/new", "/resume", "/sessions", "/model", "/expert", "/mode", "/plan",
+                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit"):
+            self.post_message(Prompt.Submitted(new.strip()))
+
+    def on_prompt_menu(self, event: Prompt.Menu) -> None:
+        menu = self.query_one("#menu", OptionList)
+        if event.key == "up":
+            menu.action_cursor_up()
+        elif event.key == "down":
+            menu.action_cursor_down()
+        elif event.key == "escape":
+            self._close_menu()
+        elif menu.highlighted is not None and self.menu_values:
+            old, new = self.menu_values[menu.highlighted]
+            if event.key == "enter" and old == new.strip():
+                self._close_menu()
+                self.post_message(Prompt.Submitted(self.query_one(Prompt).text.strip()))
+            else:
+                self._accept(menu.highlighted, submit=event.key == "enter")
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_list.id == "menu":
+            self._accept(event.option_index, submit=True)
+            self.query_one(Prompt).focus()
+
+    # ------------------------------------------------------------ seletores
+    def open_picker(self, kind: str) -> None:
+        if kind == "session":
+            items = [(n, session_title(n)) for n in list_sessions()[:50]]
+            self._pick("Retomar conversa", items, "/session usar ")
+        elif kind == "expert":
+            items = [(m.name, m.description) for m in model_registry.list()] + [("off", "sem especialista")]
+            self._pick("Especialistas", items, "/expert ")
+        elif kind == "mode":
+            self._pick("Modo de execução", list(commands.MODE_INFO.items()), "/mode ")
+        elif kind == "provider":
+            self._pick("Provedor de IA", [(p, "") for p in PROVIDERS], "/provider ")
+        else:
+            self.notify("Buscando modelos…", timeout=2)
+            self._load_models()
+
+    @work(thread=True)
+    def _load_models(self) -> None:
+        try:
+            items = [(n, "atual" if n == self.engine.model else "") for n in self.engine.provider.list_models()]
+        except ProviderError as exc:
+            self.call_from_thread(self.notice, str(exc), True)
+            return
+        self.call_from_thread(self._pick, "Modelos disponíveis", items, "/model ")
+
+    def _pick(self, title: str, items: list[tuple[str, str]], command: str) -> None:
+        if not items:
+            self.notify("Nada para listar ainda.")
+            return
+        self.push_screen(Picker(title, items), lambda value: value and self.run_command(command + value))
+
+    # ------------------------------------------------------------ ações
+    def action_command(self, line: str) -> None:
+        self.run_command(line)
+
+    def action_sessions(self) -> None:
+        self.open_picker("session")
+
+    def action_palette(self) -> None:
+        def chosen(value: Optional[str]) -> None:
+            if not value:
+                return
+            if value in ("/agent", "/skill", "/session", "/list", "/import", "/routine", "/parallel", "/graph", "/memory"):
+                self.query_one(Prompt).set_text(value + " ")
+            else:
+                self.run_command(value)
+
+        self.push_screen(Picker("Comandos", list(commands.COMMANDS.items())), chosen)
+
+    def action_interrupt(self) -> None:
+        if self.busy:
+            self.engine.cancel.set()
+            self.activity = "interrompendo"
+
+    def action_ctrl_c(self) -> None:
+        prompt = self.query_one(Prompt)
+        if self.busy:
+            self.action_interrupt()
+        elif prompt.selected_text:
+            self.copy_to_clipboard(prompt.selected_text)
+        elif prompt.text:
+            prompt.text = ""
+        elif time.monotonic() - self.last_ctrl_c < 2:
+            self.exit()
+        else:
+            self.last_ctrl_c = time.monotonic()
+            self.notify("Aperte ctrl+c de novo para sair.")
+
+    def action_cycle_mode(self) -> None:
+        order = ["plan", "ask", "edits", "auto"]
+        mode = self.engine.permissions.mode
+        nxt = order[(order.index(mode) + 1) % 4] if mode in order else "ask"
+        self.run_command(f"/mode {nxt}")
 
     def action_toggle_theme(self) -> None:
-        self.theme = "textual-dark" if self.theme == "textual-light" else "textual-light"
+        self.theme = "hatcli-light" if self.theme == "hatcli" else "hatcli"
 
-    def action_toggle_tools(self) -> None:
-        panel = self.query_one("#tools-panel")
-        panel.toggle_class("visible")
+    async def action_quit(self) -> None:
+        self.exit()
 
-    def action_send_message(self) -> None:
-        input_widget = self.query_one("#message-input", Input)
-        self._process_message(input_widget.value)
-        input_widget.value = ""
-
-    def action_focus_next(self) -> None:
-        self.focus_next()
+    def exit(self, *args, **kwargs) -> None:
+        self.engine.cancel.set()
+        if self.waiting and not self.waiting.done():
+            self.waiting.set_result("no")
+        super().exit(*args, **kwargs)

@@ -1,0 +1,30 @@
+"""Identidade visual compartilhada."""
+
+LOGO = r"""
+ █  █  ▄▀▄  ▀█▀  ▄▀▀  █    █
+ █▀▀█  █▀█   █   █    █    █
+ █  █  █ █   █   ▀▄▄  █▄▄  █
+""".strip("\n")
+
+ACCENT = "#7aa2f7"
+MUTED = "#6b7394"
+OK = "#9ece6a"
+WARN = "#e0af68"
+ERR = "#f7768e"
+
+TOOL_LABELS = {
+    "run_shell": "Terminal",
+    "read_file": "Ler",
+    "write_file": "Escrever",
+    "edit_file": "Editar",
+    "list_files": "Listar",
+    "grep_files": "Buscar",
+}
+
+
+def tool_label(name: str) -> str:
+    return TOOL_LABELS.get(name, name.removeprefix("skill_"))
+
+
+def short_path(path: str, home: str) -> str:
+    return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path

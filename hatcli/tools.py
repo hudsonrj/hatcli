@@ -1,3 +1,5 @@
+"""Ferramentas nativas que o LLM pode chamar."""
+
 from __future__ import annotations
 
 import glob as globmod
@@ -8,6 +10,16 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+MAX_OUTPUT = 30_000
+SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".hatcli", "dist", "build"}
+
+
+def _clip(text: str) -> str:
+    if len(text) <= MAX_OUTPUT:
+        return text
+    half = MAX_OUTPUT // 2
+    return f"{text[:half]}\n\n[... {len(text) - MAX_OUTPUT} caracteres omitidos ...]\n\n{text[-half:]}"
+
 
 def run_shell(command: str, cwd: str | None = None) -> str:
     try:
@@ -17,36 +29,36 @@ def run_shell(command: str, cwd: str | None = None) -> str:
             cwd=cwd or os.getcwd(),
             capture_output=True,
             text=True,
+            errors="replace",
+            stdin=subprocess.DEVNULL,
             timeout=120,
         )
-        out = result.stdout or ""
-        err = result.stderr or ""
-        parts = []
-        if out:
-            parts.append(f"STDOUT:\n{out}")
-        if err:
-            parts.append(f"STDERR:\n{err}")
-        parts.append(f"CODIGO DE SAIDA: {result.returncode}")
-        return "\n".join(parts) if parts else "(sem saida)"
     except subprocess.TimeoutExpired:
         return "ERRO: comando excedeu o tempo limite de 120s"
     except Exception as exc:
         return f"ERRO ao executar comando: {exc}"
+    parts = []
+    if result.stdout:
+        parts.append(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        parts.append(f"STDERR:\n{result.stderr}")
+    parts.append(f"CODIGO DE SAIDA: {result.returncode}")
+    return _clip("\n".join(parts))
 
 
 def read_file(path: str) -> str:
     try:
-        p = Path(path)
-        if not p.exists():
+        p = Path(path).expanduser()
+        if not p.is_file():
             return f"ERRO: arquivo nao encontrado: {path}"
-        return p.read_text(encoding="utf-8")
+        return _clip(p.read_text(encoding="utf-8", errors="replace"))
     except Exception as exc:
         return f"ERRO ao ler {path}: {exc}"
 
 
 def write_file(path: str, content: str) -> str:
     try:
-        p = Path(path)
+        p = Path(path).expanduser()
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return f"Arquivo escrito com sucesso: {path} ({len(content)} caracteres)"
@@ -54,126 +66,106 @@ def write_file(path: str, content: str) -> str:
         return f"ERRO ao escrever {path}: {exc}"
 
 
+def edit_file(path: str, old_text: str, new_text: str) -> str:
+    try:
+        p = Path(path).expanduser()
+        text = p.read_text(encoding="utf-8")
+        count = text.count(old_text) if old_text else 0
+        if count != 1:
+            return f"ERRO: o trecho deve ocorrer exatamente 1 vez em {path} (ocorre {count})"
+        p.write_text(text.replace(old_text, new_text), encoding="utf-8")
+        return f"Arquivo editado com sucesso: {path}"
+    except Exception as exc:
+        return f"ERRO ao editar {path}: {exc}"
+
+
+def _skipped(path: Path, base: Path) -> bool:
+    return any(part in SKIP_DIRS for part in path.relative_to(base).parts[:-1])
+
+
 def list_files(pattern: str, cwd: str | None = None) -> str:
     try:
-        base = cwd or os.getcwd()
-        matches = globmod.glob(os.path.join(base, pattern), recursive=True)
-        if not matches:
+        base = Path(cwd or os.getcwd())
+        found = []
+        for match in globmod.glob(os.path.join(str(base), pattern), recursive=True):
+            p = Path(match)
+            if base in p.parents and _skipped(p, base):
+                continue
+            found.append(match)
+        if not found:
             return "(nenhum arquivo encontrado)"
-        return "\n".join(sorted(matches))
+        return _clip("\n".join(sorted(found)))
     except Exception as exc:
         return f"ERRO ao listar arquivos: {exc}"
 
 
 def grep_files(pattern: str, path: str = ".", include: str | None = None) -> str:
     try:
-        results = []
+        regex = re.compile(pattern)
         base = Path(path)
-        for p in base.rglob("*"):
-            if not p.is_file():
-                continue
-            if include and not p.match(include):
-                continue
-            try:
-                text = p.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                continue
-            for i, line in enumerate(text.splitlines(), start=1):
-                if re.search(pattern, line):
-                    results.append(f"{p}:{i}: {line[:200]}")
-        if not results:
-            return "(nenhuma correspondencia encontrada)"
-        return "\n".join(results[:100])
+        results: list[str] = []
+        for root, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            for name in sorted(files):
+                p = Path(root) / name
+                if name.startswith(".env") or (include and not p.match(include)):
+                    continue
+                try:
+                    if p.stat().st_size > 1_000_000:
+                        continue
+                    text = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for i, line in enumerate(text.splitlines(), start=1):
+                    if regex.search(line):
+                        results.append(f"{p}:{i}: {line[:200]}")
+                if len(results) >= 100:
+                    return "\n".join(results[:100])
+        return "\n".join(results) or "(nenhuma correspondencia encontrada)"
     except Exception as exc:
         return f"ERRO na busca: {exc}"
 
 
+def _tool(fn, description: str, required: list[str], **props: str) -> dict[str, Any]:
+    return {
+        "fn": fn,
+        "name": fn.__name__,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "properties": {k: {"type": "string", "description": v} for k, v in props.items()},
+            "required": required,
+        },
+    }
+
+
 NATIVE_TOOLS: dict[str, dict[str, Any]] = {
-    "run_shell": {
-        "fn": run_shell,
-        "name": "run_shell",
-        "description": "Executa um comando de shell no terminal do sistema.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": "Comando a executar"},
-                "cwd": {"type": "string", "description": "Diretorio de trabalho (opcional)"},
-            },
-            "required": ["command"],
-        },
-    },
-    "read_file": {
-        "fn": read_file,
-        "name": "read_file",
-        "description": "Lê o conteúdo completo de um arquivo de texto.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Caminho do arquivo"},
-            },
-            "required": ["path"],
-        },
-    },
-    "write_file": {
-        "fn": write_file,
-        "name": "write_file",
-        "description": "Escreve conteúdo em um arquivo (cria o arquivo se não existir).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Caminho do arquivo"},
-                "content": {"type": "string", "description": "Conteúdo a escrever"},
-            },
-            "required": ["path", "content"],
-        },
-    },
-    "list_files": {
-        "fn": list_files,
-        "name": "list_files",
-        "description": "Lista arquivos correspondentes a um padrão glob.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "Padrão glob, ex. '**/*.py'"},
-                "cwd": {"type": "string", "description": "Diretório base (opcional)"},
-            },
-            "required": ["pattern"],
-        },
-    },
-    "grep_files": {
-        "fn": grep_files,
-        "name": "grep_files",
-        "description": "Busca por um padrão de texto em arquivos do projeto.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "Padrão regex a buscar"},
-                "path": {"type": "string", "description": "Diretório base (padrão '.')"},
-                "include": {"type": "string", "description": "Filtro de arquivo, ex. '*.py'"},
-            },
-            "required": ["pattern"],
-        },
-    },
+    t["name"]: t
+    for t in (
+        _tool(run_shell, "Executa um comando de shell no terminal.", ["command"],
+              command="Comando a executar", cwd="Diretorio de trabalho (opcional)"),
+        _tool(read_file, "Lê o conteúdo de um arquivo de texto.", ["path"], path="Caminho do arquivo"),
+        _tool(write_file, "Cria ou sobrescreve um arquivo.", ["path", "content"],
+              path="Caminho do arquivo", content="Conteúdo completo"),
+        _tool(edit_file, "Substitui um trecho único de um arquivo.", ["path", "old_text", "new_text"],
+              path="Caminho do arquivo", old_text="Trecho exato atual", new_text="Novo trecho"),
+        _tool(list_files, "Lista arquivos por padrão glob.", ["pattern"],
+              pattern="Padrão glob, ex. '**/*.py'", cwd="Diretório base (opcional)"),
+        _tool(grep_files, "Busca um padrão regex nos arquivos do projeto.", ["pattern"],
+              pattern="Padrão regex", path="Diretório base (padrão '.')", include="Filtro, ex. '*.py'"),
+    )
 }
 
-TOOL_DEFS = [
-    {
-        "name": v["name"],
-        "description": v["description"],
-        "parameters": v["parameters"],
-    }
-    for v in NATIVE_TOOLS.values()
-]
+TOOL_DEFS = [{k: v[k] for k in ("name", "description", "parameters")} for v in NATIVE_TOOLS.values()]
 
 
 def execute_tool(name: str, arguments: dict[str, Any]) -> str:
     entry = NATIVE_TOOLS.get(name)
     if not entry:
         return f"ERRO: tool desconhecida '{name}'"
-    fn = entry["fn"]
     try:
-        result = fn(**arguments)
-        return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2)
+        result = entry["fn"](**arguments)
+        return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
     except TypeError as exc:
         return f"ERRO de parametros na tool '{name}': {exc}"
     except Exception as exc:

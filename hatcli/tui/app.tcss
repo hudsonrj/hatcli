@@ -1,0 +1,53 @@
+Screen { layout: vertical; background: $background; }
+
+#topbar { height: 1; padding: 0 2; background: $surface; color: $text-muted; }
+
+#chat { height: 1fr; padding: 1 2 0 2; scrollbar-size-vertical: 1; }
+
+#welcome { width: 100%; height: auto; content-align: center middle; text-align: center; margin: 2 0; }
+
+.user {
+    height: auto; margin: 0 0 1 0; padding: 0 1;
+    border-left: thick $primary; background: $surface;
+}
+.assistant { height: auto; margin: 0 0 1 0; padding: 0 1; background: transparent; }
+.assistant > MarkdownBlock:last-child { margin-bottom: 0; }
+.tool { height: auto; margin: 0 0 1 0; padding: 0 1; }
+.tool:hover { background: $surface; }
+.notice { height: auto; margin: 0 0 1 0; padding: 0 2; color: $text-muted; }
+.notice.-error { color: $error; border-left: thick $error; padding: 0 1; }
+
+#menu {
+    display: none; height: auto; max-height: 9; margin: 0 2;
+    border: round $panel; background: $surface; scrollbar-size-vertical: 1;
+}
+#menu.-open { display: block; }
+
+#composer {
+    height: auto; margin: 0 2; padding: 0 1;
+    border: round $panel; background: $background;
+}
+#composer:focus-within { border: round $primary; }
+#mark { width: 2; color: $primary; text-style: bold; }
+Prompt { height: auto; min-height: 1; max-height: 8; border: none; padding: 0; background: transparent; }
+Prompt:focus { border: none; }
+Prompt .text-area--cursor-line { background: transparent; }
+
+#status { height: 1; padding: 0 3; color: $text-muted; }
+#hints { height: 1; padding: 0 3; color: $text-muted; text-style: dim; }
+
+ModalScreen { align: center middle; background: $background 60%; }
+.dialog {
+    width: 80; max-width: 92%; height: auto; max-height: 80%;
+    padding: 1 2; background: $surface; border: round $primary;
+}
+.dialog.-permission { border: round $warning; }
+.dialog-title { text-style: bold; color: $primary; margin-bottom: 1; }
+.-permission .dialog-title { color: $warning; }
+.dialog-help { color: $text-muted; margin-top: 1; }
+.dialog Input { margin-bottom: 1; }
+.dialog OptionList { height: auto; max-height: 16; border: none; background: $surface; }
+.command { height: auto; max-height: 12; padding: 1; background: $background; margin-bottom: 1; }
+.command Static { height: auto; }
+.buttons { height: auto; align-horizontal: right; }
+.buttons Button { margin-left: 2; }

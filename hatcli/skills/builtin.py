@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import operator
+
 from .registry import skill_registry
 
 
@@ -32,19 +35,36 @@ def _data_hora(_args: str = "") -> str:
     return datetime.now().strftime("%d/%m/%Y %H:%M:%S")
 
 
+_OPS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+    ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos,
+}
+
+
+def _eval(node):
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
+        return _OPS[type(node.op)](_eval(node.operand))
+    if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+        left, right = _eval(node.left), _eval(node.right)
+        # potências enormes travariam o processo
+        if isinstance(node.op, ast.Pow) and (abs(right) > 1000 or abs(left) > 1e6):
+            raise ValueError("potência grande demais")
+        return _OPS[type(node.op)](left, right)
+    raise ValueError("use apenas números e operadores + - * / // % ** ( )")
+
+
 def _calcular(args: str) -> str:
-    """Calcula uma expressão matematica simples (apenas operacoes basicas)."""
+    """Calcula uma expressão matemática."""
     expressao = args.strip()
     if not expressao:
         return "Informe uma expressao matematica. Ex: 2 + 3 * 4"
-    # Permite apenas numeros, operadores basicos e espacos para seguranca
-    if not re.match(r"^[0-9\s\+\-\*\/\.\(\)]+$", expressao):
-        return "Expressao invalida. Use apenas numeros e operadores + - * / ( )"
     try:
-        resultado = eval(expressao, {"__builtins__": {}}, {})
-        return f"{expressao} = {resultado}"
-    except Exception as exc:  # pragma: no cover
-        return f"Erro ao calcular: {exc}"
+        return f"{expressao} = {_eval(ast.parse(expressao, mode='eval').body)}"
+    except Exception as exc:
+        return f"Expressao invalida: {exc}"
 
 
 def _listar_diretorio(args: str = "") -> str:
@@ -69,13 +89,11 @@ def _listar_diretorio(args: str = "") -> str:
         return f"Erro ao listar diretorio: {exc}"
 
 
-import re  # noqa: E402
-
 # Registra as skills built-in
-skill_registry.register("ola", "Saudação simples de exemplo.", _hello)
-skill_registry.register("contar_palavras", "Conta palavras e caracteres de um texto.", _contar_palavras)
-skill_registry.register("inverter", "Inverte uma string de texto.", _inverter)
-skill_registry.register("maiusculo", "Converte texto para maiúsculas.", _maiusculo)
-skill_registry.register("data_hora", "Exibe a data e hora atual.", _data_hora)
-skill_registry.register("calcular", "Calcula uma expressão matemática simples.", _calcular)
-skill_registry.register("listar_diretorio", "Lista o conteúdo de um diretório.", _listar_diretorio)
+skill_registry.register("ola", "Saudação simples de exemplo.", _hello, safe=True)
+skill_registry.register("contar_palavras", "Conta palavras e caracteres de um texto.", _contar_palavras, safe=True)
+skill_registry.register("inverter", "Inverte uma string de texto.", _inverter, safe=True)
+skill_registry.register("maiusculo", "Converte texto para maiúsculas.", _maiusculo, safe=True)
+skill_registry.register("data_hora", "Exibe a data e hora atual.", _data_hora, safe=True)
+skill_registry.register("calcular", "Calcula uma expressão matemática simples.", _calcular, safe=True)
+skill_registry.register("listar_diretorio", "Lista o conteúdo de um diretório.", _listar_diretorio, safe=True)

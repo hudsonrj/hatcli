@@ -10,8 +10,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .base import ModelConfig
-from .registry import model_registry, MODELS_DIR
-from ..tools import read_file, list_files, grep_files
+from .registry import model_registry
 from ..skills.registry import skill_registry
 
 
@@ -55,7 +54,7 @@ class ModelBuilder:
         partes = []
         for path in self.context_files:
             try:
-                conteudo = read_file(path)
+                conteudo = Path(path).read_text(encoding="utf-8", errors="replace")
                 partes.append(f"\n### Arquivo: {path}\n{conteudo}")
             except Exception as exc:  # pragma: no cover
                 partes.append(f"\n### Arquivo: {path}\n[ERRO ao ler: {exc}]")

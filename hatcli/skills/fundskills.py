@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .registry import skill_registry
 from ..tools import read_file, write_file, run_shell, grep_files
+from ..security import security_policy
 from .builtin import _calcular, _data_hora, _listar_diretorio, _hello, _inverter, _maiusculo, _contar_palavras
 
 
@@ -29,6 +30,9 @@ def _escrever_arquivo(args: str) -> str:
 
 def _executar_comando(args: str) -> str:
     """Executa um comando de shell."""
+    bloqueado, motivo = security_policy.check(args)
+    if bloqueado:
+        return f"ERRO de segurança: {motivo}"
     return run_shell(args.strip())
 
 
@@ -48,8 +52,6 @@ def _buscar_texto(args: str) -> str:
 
 def _criar_estrutura_projeto(args: str) -> str:
     """Cria a estrutura básica de um projeto Python."""
-    from .tools import write_file, run_shell
-
     nome = args.strip() or "meu_projeto"
 
     write_file(f"{nome}/__init__.py", f'"""Pacote {nome}."""\n')
@@ -61,7 +63,6 @@ def _criar_estrutura_projeto(args: str) -> str:
     write_file(f"{nome}/README.md", f"# {nome}\n\nProjeto gerado pela hatcli.\n")
     write_file(f"{nome}/.gitignore", "__pycache__/\n*.pyc\n.env\n.venv/\n")
 
-    run_shell(f"ls -la {nome}")
     return f"Projeto '{nome}' criado com estrutura completa."
 
 
@@ -73,10 +74,10 @@ skill_registry.register("fs_buscar_texto", "Busca padrão de texto em arquivos (
 skill_registry.register("fs_criar_projeto", "Cria a estrutura básica de um projeto Python.", _criar_estrutura_projeto)
 
 # Re-exporta as skills built-in como fundskills também
-skill_registry.register("fs_calcular", "Calcula uma expressão matemática simples.", _calcular)
-skill_registry.register("fs_data_hora", "Exibe a data e hora atual.", _data_hora)
-skill_registry.register("fs_listar_diretorio", "Lista o conteúdo de um diretório.", _listar_diretorio)
-skill_registry.register("fs_ola", "Saudação de exemplo.", _hello)
-skill_registry.register("fs_inverter", "Inverte uma string de texto.", _inverter)
-skill_registry.register("fs_maiusculo", "Converte texto para maiúsculas.", _maiusculo)
-skill_registry.register("fs_contar_palavras", "Conta palavras e caracteres de um texto.", _contar_palavras)
+skill_registry.register("fs_calcular", "Calcula uma expressão matemática simples.", _calcular, safe=True, hidden=True)
+skill_registry.register("fs_data_hora", "Exibe a data e hora atual.", _data_hora, safe=True, hidden=True)
+skill_registry.register("fs_listar_diretorio", "Lista o conteúdo de um diretório.", _listar_diretorio, safe=True, hidden=True)
+skill_registry.register("fs_ola", "Saudação de exemplo.", _hello, safe=True, hidden=True)
+skill_registry.register("fs_inverter", "Inverte uma string de texto.", _inverter, safe=True, hidden=True)
+skill_registry.register("fs_maiusculo", "Converte texto para maiúsculas.", _maiusculo, safe=True, hidden=True)
+skill_registry.register("fs_contar_palavras", "Conta palavras e caracteres de um texto.", _contar_palavras, safe=True, hidden=True)

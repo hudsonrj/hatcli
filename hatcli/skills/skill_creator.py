@@ -6,18 +6,19 @@ Permite criar, testar, avaliar e melhorar skills de forma iterativa.
 
 from __future__ import annotations
 
+import ast
 import json
-import os
 import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from .. import paths
 from .registry import skill_registry
-from . import builtin as _builtin  # noqa: F401
 
 
-SKILLS_DIR = Path("skills_custom")
+def _skills_dir() -> Path:
+    return paths.home() / "skills"
 
 
 def _interview_intent(args: str) -> str:
@@ -57,6 +58,9 @@ Exemplo:
     if not re.match(r"^[a-z][a-z0-9_]*$", nome):
         return f"ERRO: Nome '{nome}' inválido. Use apenas letras minúsculas, números e underline, começando com letra."
 
+    descricao = " ".join(descricao.replace('"', "'").replace("\\", "/").split())
+    quando_usar = str(quando_usar).replace('"', "'").replace("\\", "/")
+
     # Cria a função da skill
     if funcao_codigo:
         funcao_def = funcao_codigo
@@ -82,8 +86,13 @@ skill_registry.register(
 '''
 
     # Salva o arquivo
-    SKILLS_DIR.mkdir(parents=True, exist_ok=True)
-    arquivo = SKILLS_DIR / f"{nome}.py"
+    try:
+        ast.parse(codigo_skill)
+    except SyntaxError as exc:
+        return f"ERRO: o código da função tem erro de sintaxe: {exc}"
+
+    _skills_dir().mkdir(parents=True, exist_ok=True)
+    arquivo = _skills_dir() / f"{nome}.py"
     arquivo.write_text(codigo_skill, encoding="utf-8")
 
     return f"""✅ SKILL CRIADA - Etapa 2 concluída
@@ -198,7 +207,10 @@ Exemplo:
     if not nome_skill:
         return "ERRO: 'nome_skill' é obrigatório."
 
-    arquivo = SKILLS_DIR / f"{nome_skill}.py"
+    if not re.match(r"^[a-z][a-z0-9_]*$", nome_skill):
+        return f"ERRO: Nome '{nome_skill}' inválido."
+    feedback = feedback.replace('"', "'").replace("\\", "/")
+    arquivo = _skills_dir() / f"{nome_skill}.py"
     if not arquivo.exists():
         return f"ERRO: Skill '{nome_skill}' não encontrada em {arquivo}"
 
@@ -228,6 +240,7 @@ skill_registry.register(
     {nome_skill},
 )
 '''
+            ast.parse(novo_codigo)
             arquivo.write_text(novo_codigo, encoding="utf-8")
             return f"""✅ SKILL CRIADA - Etapa 5: Melhoria concluída
 
@@ -245,11 +258,10 @@ Próximo passo: execute a etapa de teste novamente para verificar as melhorias."
 
 def _list_created_skills(args: str = "") -> str:
     """Lista todas as skills customizadas criadas."""
-    SKILLS_DIR.mkdir(parents=True, exist_ok=True)
-    skills = sorted(SKILLS_DIR.glob("*.py"))
+    skills = sorted(_skills_dir().glob("*.py"))
 
     if not skills:
-        return "Nenhuma skill customizada encontrada em skills_custom/"
+        return "Nenhuma skill customizada encontrada em ~/.hatcli/skills"
 
     linhas = ["📋 Skills Customizadas Criadas:\n"]
     for i, arquivo in enumerate(skills, 1):
@@ -259,16 +271,15 @@ def _list_created_skills(args: str = "") -> str:
 
 
 # Registra as skills do Skill Creator
-skill_registry.register("skill_creator_interview", "Captura a intenção para criar uma nova skill.", _interview_intent)
+skill_registry.register("skill_creator_interview", "Captura a intenção para criar uma nova skill.", _interview_intent, safe=True)
 skill_registry.register("skill_creator_write", "Escreve o arquivo da skill com base nos dados fornecidos.", _write_skill)
 skill_registry.register("skill_creator_test", "Testa uma skill com prompts de exemplo.", _test_skill)
 skill_registry.register("skill_creator_evaluate", "Cria avaliações quantitativas para a skill.", _evaluate_skill)
 skill_registry.register("skill_creator_improve", "Reescreve a skill baseado em feedback de avaliação.", _improve_skill)
-skill_registry.register("skill_creator_list", "Lista todas as skills customizadas criadas.", _list_created_skills)
+skill_registry.register("skill_creator_list", "Lista todas as skills customizadas criadas.", _list_created_skills, safe=True)
 
 # Registra a skill principal "skill_creator" como ponto de entrada
 skill_registry.register(
     "skill_creator",
     "Cria novas skills, modifica e melhora existentes, e mede performance. Use quando quiser criar uma skill do zero, editar ou otimizar uma skill existente.",
-    _interview_intent,
-)
+    _interview_intent, safe=True)

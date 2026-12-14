@@ -1,79 +1,51 @@
 #!/usr/bin/env bash
-# =============================================================================
 # hatcli - instalador para Linux e macOS
-# Uso: curl -sS https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.sh | bash
-# =============================================================================
+# Uso: curl -fsSL https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.sh | bash
 set -euo pipefail
 
-HATCLI_REPO="https://github.com/hudsonrj/hatcli.git"
-INSTALL_DIR="${HATCLI_INSTALL_DIR:-$HOME/.local/share/hatcli}"
-VENV_DIR="$INSTALL_DIR/.venv"
-BIN_TARGET="${HATCLI_BIN_DIR:-$HOME/.local/bin}"
+REPO="${HATCLI_REPO:-https://github.com/hudsonrj/hatcli.git}"
+DIR="${HATCLI_INSTALL_DIR:-$HOME/.local/share/hatcli}"
+SRC="$DIR/hatcli"
+VENV="$DIR/.venv"
+BIN="${HATCLI_BIN_DIR:-$HOME/.local/bin}"
+LOG="$DIR/install.log"
 
-echo "┌─────────────────────────────────────────────────────────────┐"
-echo "│                    Instalando hatcli                        │"
-echo "└─────────────────────────────────────────────────────────────┘"
-
-# Detecta Python
-if command -v python3 >/dev/null 2>&1; then
-    PYTHON=python3
-elif command -v python >/dev/null 2>&1; then
-    PYTHON=python
-else
-    echo "ERRO: Python 3 não encontrado. Instale o Python primeiro."
+fail() {
+    echo "falhou"
+    echo "hatcli: $1" >&2
+    [ -f "$LOG" ] && { tail -n 8 "$LOG" >&2; echo "Log completo: $LOG" >&2; }
     exit 1
-fi
+}
 
-PYTHON_VERSION=$($PYTHON --version 2>&1)
-echo "Usando: $PYTHON_VERSION"
+mkdir -p "$DIR" "$BIN"
+: > "$LOG"
+printf 'Instalando hatcli... '
 
-# Cria diretório de instalação
-mkdir -p "$INSTALL_DIR"
-mkdir -p "$BIN_TARGET"
+command -v git >/dev/null || fail "instale o git"
+PY=$(command -v python3 || command -v python) || fail "instale o Python 3.9 ou mais novo"
+"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' || fail "é preciso Python 3.9 ou mais novo"
 
-# Clona ou atualiza o repositório
-if [ -d "$INSTALL_DIR/hatcli" ]; then
-    echo "Atualizando instalação existente..."
-    cd "$INSTALL_DIR/hatcli"
-    git pull origin main
+if [ -d "$SRC/.git" ]; then
+    git -C "$SRC" pull --quiet --ff-only >>"$LOG" 2>&1 || fail "não consegui atualizar o código"
 else
-    echo "Clonando repositório..."
-    git clone "$HATCLI_REPO" "$INSTALL_DIR/hatcli"
-    cd "$INSTALL_DIR/hatcli"
+    git clone --quiet --depth 1 "$REPO" "$SRC" >>"$LOG" 2>&1 || fail "não consegui baixar o código"
 fi
 
-# Cria ambiente virtual se não existir
-if [ ! -d "$VENV_DIR" ]; then
-    echo "Criando ambiente virtual..."
-    $PYTHON -m venv --without-pip "$VENV_DIR"
-    curl -sS https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
-    "$VENV_DIR/bin/python" /tmp/get-pip.py
-    rm -f /tmp/get-pip.py
+if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
+    rm -rf "$VENV"
+    if ! "$PY" -m venv "$VENV" >>"$LOG" 2>&1; then
+        rm -rf "$VENV"
+        command -v uv >/dev/null && uv venv --seed --python "$PY" "$VENV" >>"$LOG" 2>&1 \
+            || fail "não consegui criar o ambiente Python (Debian/Ubuntu: sudo apt install python3-venv)"
+    fi
 fi
 
-# Instala dependências e pacote
-echo "Instalando dependências..."
-"$VENV_DIR/bin/pip" install --quiet --upgrade pip
-"$VENV_DIR/bin/pip" install --quiet -e .
+"$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$SRC" >>"$LOG" 2>&1 \
+    || fail "a instalação das dependências falhou"
+ln -sf "$VENV/bin/hatcli" "$BIN/hatcli"
 
-# Cria link simbólico no PATH
-ln -sf "$VENV_DIR/bin/hatcli" "$BIN_TARGET/hatcli"
-
-echo ""
-echo "┌─────────────────────────────────────────────────────────────┐"
-echo "│                  Instalação concluída!                      │"
-echo "└─────────────────────────────────────────────────────────────┘"
-echo ""
-echo "O comando 'hatcli' está disponível em: $BIN_TARGET/hatcli"
-echo ""
-echo "Certifique-se de que $BIN_TARGET está no seu PATH:"
-echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
-echo ""
-echo "Configure sua chave de API:"
-echo "  cp $INSTALL_DIR/hatcli/.env.example $INSTALL_DIR/hatcli/.env"
-echo "  edite o arquivo .env com sua HATCLI_API_KEY"
-echo ""
-echo "Para usar:"
-echo "  hatcli                    # abre a interface visual (TUI)"
-echo "  hatcli ask \"sua pergunta\" # modo linha de comando"
-echo ""
+echo "pronto"
+case ":$PATH:" in
+    *":$BIN:"*) echo "Rode: hatcli" ;;
+    *) echo "Adicione ao PATH e rode: export PATH=\"$BIN:\$PATH\" && hatcli" ;;
+esac

@@ -5,8 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List
 import json
+import re
 from pathlib import Path
 from datetime import datetime
+
+
+MAX_INLINE_CONTEXT = 8000
+_EMBEDDED_CONTEXT = re.compile(
+    r"\n*--- CONTEÚDO DE REFERÊNCIA ---.*--- FIM DO CONTEÚDO ---", re.S
+)
 
 
 @dataclass
@@ -62,21 +69,22 @@ class CustomModel:
     def base_model(self) -> str:
         return self.config.base_model
 
-    def build_system_prompt(self) -> str:
-        """Constrói o system prompt final incluindo contexto e regras."""
-        parts = [self.config.system_prompt]
+    def build_system_prompt(self, has_rag: bool = False) -> str:
+        """System prompt final, sem repetir contexto/regras já embutidos.
 
-        if self.config.context_content:
-            parts.append(f"\n--- CONTEXTO CARREGADO ---\n{self.config.context_content}\n--- FIM DO CONTEXTO ---")
-
-        if self.config.rules:
+        Documentos grandes saem do prompt quando há índice RAG: só os trechos
+        relevantes são enviados a cada pergunta.
+        """
+        prompt = self.config.system_prompt
+        context = self.config.context_content
+        if has_rag and len(context) > MAX_INLINE_CONTEXT:
+            prompt = _EMBEDDED_CONTEXT.sub("", prompt)
+            context = ""
+        parts = [prompt]
+        if context and context.strip() not in prompt:
+            parts.append(f"\n--- CONTEXTO CARREGADO ---\n{context}\n--- FIM DO CONTEXTO ---")
+        rules = [r for r in self.config.rules if r not in prompt]
+        if rules:
             parts.append("\n--- REGRAS DE COMPORTAMENTO ---")
-            for i, rule in enumerate(self.config.rules, 1):
-                parts.append(f"{i}. {rule}")
-            parts.append("--- FIM DAS REGRAS ---")
-
-        if self.config.enabled_skills:
-            parts.append(f"\n--- SKILLS DISPONÍVEIS ---\n{', '.join(self.config.enabled_skills)}")
-            parts.append("Use apenas as skills listadas acima quando apropriado.")
-
+            parts += [f"{i}. {rule}" for i, rule in enumerate(rules, 1)]
         return "\n".join(parts)

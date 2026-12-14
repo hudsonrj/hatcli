@@ -1,625 +1,671 @@
-"""Interface de linha de comando da hatcli."""
+"""Interface de linha de comando."""
 
 from __future__ import annotations
 
-import json
 import os
-from typing import Optional
+import shutil
+import sys
 from pathlib import Path
+from typing import Optional
 
 import typer
-from rich.console import Console
-from rich.panel import Panel
 from rich.markdown import Markdown
+from rich.markup import escape
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
 from rich.table import Table
-from rich.prompt import Prompt, Confirm
+from rich.text import Text
 
-from .config import CONFIG
-from .provider import get_provider
-from .chat import HatChat
-from .skills import skill_registry
+from . import __version__, agent_skills, graph, paths, plugins, routines, ui
 from .agents import agent_registry
-from .plugins import load_skills_from_folder, load_agents_from_folder
-from .session import list_sessions, SESSIONS_DIR
-from .models.registry import model_registry
-from .models.builder import ModelBuilder, list_available_base_models
-from .models.rag import get_rag
-
-# garante que built-ins estejam registrados
-from .skills import builtin as _skills_builtin  # noqa: F401
-from .agents import builtin as _agents_builtin  # noqa: F401
-
-def _default_callback(ctx: typer.Context) -> None:
-    """Callback executado quando nenhum comando é fornecido: abre a TUI por padrão."""
-    if ctx.invoked_subcommand is None:
-        from .tui.app import HatTUIApp
-
-        hat_tui = HatTUIApp()
-        hat_tui.run()
-        raise typer.Exit()
-
+from .agents import custom as custom_agents
+from .chat import HatChat, ask_permission, console, run_turn
+from .config import CONFIG, DEFAULT_MODELS, DEFAULT_OLLAMA_URL, HATKG_ALIASES, PROVIDERS, reload_config, save_user_env
+from .engine import Engine
+from .models.builder import ModelBuilder
+from .models.rag import LightRAG, get_rag, set_rag
+from .models.registry import check_name, model_registry
+from .provider import ProviderError, get_provider
+from .security import Permissions
+from .session import delete_session, latest_session, list_sessions, session_title
+from .skills import skill_registry
 
 app = typer.Typer(
     name="hatcli",
-    help="hatcli - sua própria ferramenta de programação com suporte a skills e agentes.",
+    help="hatcli - assistente de programação no terminal. Sem argumentos, abre a interface visual.",
     rich_markup_mode="rich",
-    invoke_without_command=True,
-    callback=_default_callback,
+    add_completion=True,
 )
-console = Console()
 
 
-def _chat(session_name: Optional[str] = None) -> HatChat:
-    return HatChat(session_name=session_name)
+def _fail(message: str) -> None:
+    console.print(f"[{ui.ERR}]✗ {escape(message)}[/]")
+    raise typer.Exit(1)
+
+
+def _require_config() -> None:
+    """No primeiro uso, leva direto à configuração em vez de só reclamar."""
+    problems = CONFIG.validate()
+    if not problems:
+        return
+    for p in problems:
+        console.print(f"[{ui.WARN}]! {p}[/]")
+    if sys.stdin.isatty() and Confirm.ask("Configurar agora?", default=True):
+        setup()
+        if not CONFIG.validate():
+            return
+    _fail("Configuração incompleta. Rode 'hatcli setup'.")
+
+
+def _table(title: str, columns: list[str], rows) -> None:
+    table = Table(title=title, title_justify="left", border_style=ui.MUTED, header_style=f"bold {ui.ACCENT}")
+    for column in columns:
+        table.add_column(column, overflow="fold")
+    for row in rows:
+        table.add_row(*(escape(str(c)) for c in row))
+    console.print(table)
+
+
+MODE_CHOICES = ("plan", "ask", "edits", "auto")
+
+
+def _resolve(session: Optional[str], continue_: bool, mode: str) -> tuple[Optional[str], str]:
+    if mode and mode not in MODE_CHOICES:
+        _fail(f"Modo inválido: {mode}. Use: {', '.join(MODE_CHOICES)}")
+    if continue_ and not session:
+        session = latest_session()
+        if not session:
+            _fail("Nenhuma conversa anterior nesta pasta para continuar.")
+    return session, mode
+
+
+def _launch_tui(session: Optional[str] = None, expert: Optional[str] = None, mode: str = "") -> None:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _fail("A interface visual precisa de um terminal. Use: hatcli ask \"sua pergunta\"")
+    _require_config()
+    from .tui.app import HatTUIApp
+
+    try:
+        HatTUIApp(session_name=session, custom_model=expert, mode=mode).run()
+    except (ProviderError, ValueError) as exc:
+        _fail(str(exc))
+
+
+def _version(value: bool) -> None:
+    if value:
+        console.print(f"hatcli v{__version__}")
+        raise typer.Exit()
+
+
+@app.callback(invoke_without_command=True)
+def _default(
+    ctx: typer.Context,
+    _v: bool = typer.Option(False, "--version", "-v", callback=_version, is_eager=True, help="Mostra a versão"),
+    continue_: bool = typer.Option(False, "--continue", "-c", help="Continua a última conversa desta pasta"),
+    resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Retoma uma conversa pelo nome"),
+    mode: str = typer.Option("", "--mode", help="plan | ask | edits | auto"),
+    plan: bool = typer.Option(False, "--plan", help="Começa em modo plano (só lê e propõe)"),
+    auto: bool = typer.Option(False, "--auto", help="Começa em execução automática"),
+) -> None:
+    plugins.load_all()
+    if ctx.invoked_subcommand is None:
+        session, chosen = _resolve(resume, continue_, "plan" if plan else "auto" if auto else mode)
+        _launch_tui(session, None, chosen)
 
 
 @app.command()
-def ask(
-    mensagem: str = typer.Argument(..., help="Pergunta ou tarefa para a hatcli"),
+def tui(
+    sessao: Optional[str] = typer.Option(None, "--sessao", "-s", help="Sessão para retomar"),
+    modelo: Optional[str] = typer.Option(None, "--model", "-m", help="Especialista (modelo customizado)"),
+    continuar: bool = typer.Option(False, "--continue", "-c", help="Continua a última conversa desta pasta"),
+    mode: str = typer.Option("", "--mode", help="plan | ask | edits | auto"),
 ) -> None:
-    """Envia uma mensagem única para a hatcli."""
-    problemas = CONFIG.validate()
-    if problemas:
-        console.print("[bold red]Configuração incompleta:[/bold red]")
-        for p in problemas:
-            console.print(f"  - {p}")
-        raise typer.Exit(1)
-    try:
-        resposta = _chat().ask(mensagem)
-        console.print(Panel(Markdown(resposta), title="hatcli", border_style="cyan"))
-    except Exception as exc:  # pragma: no cover
-        console.print(f"[bold red]ERRO:[/bold red] {exc}")
-        raise typer.Exit(1)
+    """Abre a interface visual."""
+    session, chosen = _resolve(sessao, continuar, mode)
+    _launch_tui(session, modelo, chosen)
 
 
 @app.command()
 def chat(
-    sessao: Optional[str] = typer.Option(None, "--sessao", "-s", help="Nome da sessão para carregar/criar"),
-    modelo: Optional[str] = typer.Option(None, "--model", "-m", help="Nome do modelo customizado para usar"),
+    sessao: Optional[str] = typer.Option(None, "--sessao", "-s", help="Sessão para carregar/criar"),
+    modelo: Optional[str] = typer.Option(None, "--model", "-m", help="Especialista (modelo customizado)"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Aprova comandos sem perguntar"),
+    continuar: bool = typer.Option(False, "--continue", "-c", help="Continua a última conversa desta pasta"),
+    mode: str = typer.Option("", "--mode", help="plan | ask | edits | auto"),
 ) -> None:
-    """Modo interativo de conversa com a hatcli."""
-    problemas = CONFIG.validate()
-    if problemas:
-        console.print("[bold yellow]Aviso:[/bold yellow] configure pelo menos um provedor LLM (.env).")
-        for p in problemas:
-            console.print(f"  - {p}")
-    _chat(session_name=sessao, custom_model_name=modelo).interactive()
+    """Conversa interativa em modo texto."""
+    _require_config()
+    session, chosen = _resolve(sessao, continuar, "auto" if yes else mode)
+    try:
+        permissions = Permissions("ask", ask_permission)
+        HatChat(session_name=session, custom_model_name=modelo, permissions=permissions, mode=chosen).interactive()
+    except (ProviderError, ValueError) as exc:
+        _fail(str(exc))
 
 
-# ------------------------------------------------------------------ #
-# Skill group
-# ------------------------------------------------------------------ #
-skill_app = typer.Typer(name="skill", help="Gerenciar skills da hatcli.")
+def _one_shot(message: str, expert: Optional[str], model: Optional[str], yes: bool,
+              agent: str = "", mode: str = "") -> None:
+    _require_config()
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    _, mode = _resolve(None, False, mode)
+    default = "auto" if yes else "ask" if interactive else "readonly"
+    permissions = Permissions(mode or default, ask_permission if interactive else None)
+    try:
+        engine = Engine(permissions=permissions, custom_model=expert, autosave=False)
+        if model:
+            engine.set_model(model)
+        if sys.stdout.isatty():
+            if not run_turn(engine, message, agent=agent):
+                raise typer.Exit(1)
+        else:  # saída limpa para pipes e scripts
+            text = engine.run_agent(agent, message) if agent else engine.ask(message)
+            print(text)
+    except (ProviderError, ValueError) as exc:
+        _fail(str(exc))
+
+
+@app.command()
+def ask(
+    mensagem: str = typer.Argument("", help="Pergunta ou tarefa (aceita texto via pipe)"),
+    expert: Optional[str] = typer.Option(None, "--expert", "-e", help="Especialista (modelo customizado)"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Modelo do provedor"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Aprova comandos sem perguntar"),
+    mode: str = typer.Option("", "--mode", help="plan | ask | edits | auto"),
+) -> None:
+    """Pergunta única. Ex.: git diff | hatcli ask "revise" """
+    if not sys.stdin.isatty():
+        piped = sys.stdin.read().strip()
+        if piped:
+            mensagem = f"{mensagem}\n\n```\n{piped}\n```".strip()
+    if not mensagem:
+        _fail("Informe a pergunta: hatcli ask \"...\"")
+    _one_shot(mensagem, expert, model, yes, mode=mode)
+
+
+# ------------------------------------------------------------ skills e agentes
+skill_app = typer.Typer(help="Skills (ferramentas especializadas).", no_args_is_help=True)
+agent_app = typer.Typer(help="Agentes especializados.", no_args_is_help=True)
+session_app = typer.Typer(help="Conversas salvas.", no_args_is_help=True)
+model_app = typer.Typer(help="Especialistas (modelos customizados).", no_args_is_help=True)
+routine_app = typer.Typer(help="Rotinas: pedidos salvos, com passos paralelos e agendamento.", no_args_is_help=True)
+graph_app = typer.Typer(help="Mapa do código (graft).", no_args_is_help=True)
+app.add_typer(routine_app, name="routine")
+app.add_typer(graph_app, name="graph")
+app.add_typer(skill_app, name="skill")
+app.add_typer(agent_app, name="agent")
+app.add_typer(session_app, name="session")
+app.add_typer(model_app, name="model")
 
 
 @skill_app.command("list")
 def skill_list() -> None:
-    """Lista todas as skills registradas."""
-    tabela = Table(title="Skills disponíveis")
-    tabela.add_column("Nome", style="cyan")
-    tabela.add_column("Descrição", style="white")
-    for s in skill_registry.list():
-        tabela.add_row(s.name, s.description)
-    console.print(tabela)
+    """Lista as skills."""
+    _table("Skills", ["Nome", "Descrição"], [(s.name, s.description) for s in skill_registry.list()])
 
 
 @skill_app.command("run")
-def skill_run(
-    nome: str = typer.Argument(..., help="Nome da skill"),
-    args: str = typer.Argument("", help="Argumentos texto para a skill"),
-) -> None:
+def skill_run(nome: str, args: str = typer.Argument("", help="Argumentos da skill")) -> None:
     """Executa uma skill."""
-    resposta = _chat().run_skill(nome, args)
-    console.print(Panel(Markdown(resposta), title=f"skill: {nome}", border_style="yellow"))
+    result = skill_registry.run(nome, args)
+    if not result.ok:
+        _fail(result.error or "erro desconhecido")
+    console.print(Panel(Text(result.output), title=nome, title_align="left", border_style=ui.ACCENT))
 
 
-app.add_typer(skill_app)
+@skill_app.command("import")
+def skill_import(
+    origem: str = typer.Argument(..., help="Pasta, URL git ou URL do GitHub (formato SKILL.md)"),
+    force: bool = typer.Option(False, "--force", help="Sobrescreve skills de mesmo nome"),
+) -> None:
+    """Importa skills no padrão SKILL.md (as da Anthropic, do Claude Code ou de qualquer repositório)."""
+    try:
+        done, skipped = agent_skills.install(origem, force)
+    except (ValueError, OSError) as exc:
+        _fail(str(exc))
+    for name in done:
+        console.print(f"[{ui.OK}]✓[/] {escape(name)}")
+    for reason in skipped:
+        console.print(f"[{ui.WARN}]! {escape(reason)}[/]")
+    if done:
+        console.print(f"[{ui.MUTED}]Skills são instruções; revise antes de rodar scripts que venham com elas.[/]")
+    elif not skipped:
+        raise typer.Exit(1)
 
 
-# ------------------------------------------------------------------ #
-# Agent group
-# ------------------------------------------------------------------ #
-agent_app = typer.Typer(name="agent", help="Gerenciar agentes da hatcli.")
+@skill_app.command("remove")
+def skill_remove(nome: str) -> None:
+    """Remove uma skill importada."""
+    if not agent_skills.remove(nome):
+        _fail(f"Skill importada '{nome}' não encontrada.")
+    console.print(f"Skill '{nome}' removida.")
+
+
+@agent_app.command("create")
+def agent_create(
+    nome: str,
+    descricao: str = typer.Argument(..., help="O que o agente faz"),
+    prompt: str = typer.Option("", "--prompt", "-p", help="System prompt (sem isso, o modelo escreve um)"),
+    mode: str = typer.Option("", "--mode", help="plan | edits | auto: limite de permissão do agente"),
+) -> None:
+    """Cria um agente especialista (arquivo em ~/.hatcli/agents)."""
+    try:
+        if not prompt:
+            _require_config()
+            from .commands import draft_agent_prompt
+
+            prompt = draft_agent_prompt(Engine(autosave=False), nome, descricao)
+        file = custom_agents.create(nome, descricao, prompt, mode)
+    except (ValueError, ProviderError) as exc:
+        _fail(str(exc))
+    console.print(f"[{ui.OK}]✓ Agente '{nome}' criado[/] em {escape(str(file))}\n  Use: hatcli agent run {nome} \"pedido\"")
+
+
+@agent_app.command("delete")
+def agent_delete(nome: str) -> None:
+    """Apaga um agente criado por você."""
+    if not custom_agents.delete(nome):
+        _fail(f"'{nome}' não é um agente seu (os nativos não podem ser apagados).")
+    console.print(f"Agente '{nome}' apagado.")
 
 
 @agent_app.command("list")
 def agent_list() -> None:
-    """Lista todos os agentes registrados."""
-    tabela = Table(title="Agentes disponíveis")
-    tabela.add_column("Nome", style="cyan")
-    tabela.add_column("Descrição", style="white")
-    for a in agent_registry.list():
-        tabela.add_row(a.name, a.description)
-    console.print(tabela)
+    """Lista os agentes."""
+    _table("Agentes", ["Nome", "Descrição"], [(a.name, a.description) for a in agent_registry.list()])
 
 
 @agent_app.command("run")
-def agent_run(
-    nome: str = typer.Argument(..., help="Nome do agente"),
-    mensagem: str = typer.Argument(..., help="Mensagem para o agente"),
-) -> None:
+def agent_run(nome: str, mensagem: str,
+              yes: bool = typer.Option(False, "--yes", "-y", help="Aprova comandos sem perguntar")) -> None:
     """Executa um agente."""
-    resposta = _chat().run_agent(nome, mensagem)
-    console.print(Panel(Markdown(resposta), title=f"agente: {nome}", border_style="magenta"))
-
-
-app.add_typer(agent_app)
-
-
-# ------------------------------------------------------------------ #
-# Session group
-# ------------------------------------------------------------------ #
-session_app = typer.Typer(name="session", help="Gerenciar sessões de conversa.")
+    if not agent_registry.get(nome):
+        _fail(f"Agente não encontrado: {nome}")
+    _one_shot(mensagem, None, None, yes, agent=nome)
 
 
 @session_app.command("list")
 def session_list() -> None:
-    """Lista sessões salvas."""
-    nomes = list_sessions()
-    if not nomes:
-        console.print("[dim]Nenhuma sessão salva.[/dim]")
+    """Lista as conversas salvas."""
+    names = list_sessions()
+    if not names:
+        console.print("Nenhuma sessão salva.")
         return
-    tabela = Table(title="Sessões salvas")
-    tabela.add_column("Nome", style="cyan")
-    for n in nomes:
-        tabela.add_row(n)
-    console.print(tabela)
+    _table("Sessões", ["Nome", "Começa com"], [(n, session_title(n)) for n in names])
 
 
 @session_app.command("deletar")
-def session_delete(
-    nome: str = typer.Argument(..., help="Nome da sessão para deletar"),
+def session_delete(nome: str) -> None:
+    """Apaga uma conversa."""
+    if not delete_session(nome):
+        _fail(f"Sessão '{nome}' não encontrada.")
+    console.print(f"Sessão '{nome}' apagada.")
+
+
+# ------------------------------------------------------------ rotinas
+@routine_app.command("list")
+def routine_list() -> None:
+    """Lista as rotinas."""
+    _table("Rotinas", ["Nome", "Modo", "Passos", "Descrição"],
+           [(r.name, r.mode, len(r.steps), r.description) for r in routines.discover().values()])
+
+
+@routine_app.command("new")
+def routine_new(
+    nome: str,
+    pedido: str = typer.Argument(..., help="O que a rotina pede ao modelo"),
+    descricao: str = typer.Option("", "--descricao", "-d"),
+    mode: str = typer.Option("plan", "--mode", help="plan (só lê) | edits | auto"),
 ) -> None:
-    """Deleta uma sessão salva."""
-    from .session import delete_session
-    if delete_session(nome):
-        console.print(f"[green]Sessão '{nome}' deletada.[/green]")
-    else:
-        console.print(f"[yellow]Sessão '{nome}' não encontrada.[/yellow]")
+    """Cria uma rotina. Edite o arquivo para ter vários passos e passos paralelos."""
+    try:
+        file = routines.create(nome, pedido, descricao, mode)
+    except ValueError as exc:
+        _fail(str(exc))
+    console.print(f"[{ui.OK}]✓ Rotina '{nome}' criada[/] em {escape(str(file))}")
 
 
-app.add_typer(session_app)
+@routine_app.command("run")
+def routine_run(nome: str, args: str = typer.Argument("", help="Substitui $ARGUMENTS")) -> None:
+    """Executa uma rotina (no modo definido nela; 'ask' roda como somente leitura)."""
+    _require_config()
+    try:
+        routine = routines.get(nome)
+        mode = "readonly" if routine.mode == "ask" else routine.mode
+        engine = Engine(permissions=Permissions(mode), autosave=False)
+        result = routines.run(engine, nome, args)
+    except (ValueError, ProviderError) as exc:
+        _fail(str(exc))
+    print(result)
 
 
-# ------------------------------------------------------------------ #
-# Model group - Modelos Customizados
-# ------------------------------------------------------------------ #
-model_app = typer.Typer(name="model", help="Gerenciar modelos customizados especializados.")
+@routine_app.command("schedule")
+def routine_schedule(nome: str, quando: str = typer.Argument(..., help='cron de 5 campos, ex.: "0 8 * * 1-5"')) -> None:
+    """Agenda a rotina no cron, para rodar nesta pasta."""
+    try:
+        routine = routines.get(nome)
+        console.print(f"Vai rodar em [bold]{escape(str(Path.cwd()))}[/] no modo [bold]{routine.mode}[/], sem ninguém para aprovar.")
+        if routine.mode != "plan" and not Confirm.ask("Confirmar?", default=False):
+            raise typer.Exit(1)
+        log = routines.schedule(nome, quando)
+    except ValueError as exc:
+        _fail(str(exc))
+    console.print(f"[{ui.OK}]✓ Agendada.[/] Saída em {escape(log)}")
+
+
+@routine_app.command("unschedule")
+def routine_unschedule(nome: str) -> None:
+    """Remove o agendamento."""
+    try:
+        found = routines.unschedule(nome)
+    except ValueError as exc:
+        _fail(str(exc))
+    console.print("Agendamento removido." if found else "A rotina não estava agendada.")
+
+
+# ------------------------------------------------------------ graft
+@graph_app.command("install")
+def graph_install() -> None:
+    """Instala o graft (precisa do Node 20+)."""
+    result = graph.install()
+    if result.startswith("ERRO"):
+        _fail(result)
+    console.print(f"[{ui.OK}]✓[/] {result}")
+
+
+@graph_app.command("build")
+def graph_build() -> None:
+    """Mapeia o projeto desta pasta."""
+    result = graph.build()
+    if result.startswith("ERRO"):
+        _fail(result)
+    console.print(escape(result))
+
+
+@graph_app.command("ask")
+def graph_ask(consulta: str) -> None:
+    """Consulta o mapa do código."""
+    print(graph.code_search(consulta))
+
+
+@graph_app.command("map")
+def graph_map() -> None:
+    """Visão geral do projeto."""
+    print(graph.code_map())
+
+
+# ------------------------------------------------------------ especialistas
+def _model_or_fail(name: str):
+    model = model_registry.get(name)
+    if not model:
+        _fail(f"Modelo '{name}' não encontrado. Veja 'hatcli model list'.")
+    return model
 
 
 @model_app.command("list")
 def model_list() -> None:
-    """Lista todos os modelos customizados."""
-    modelos = model_registry.list()
-    if not modelos:
-        console.print("[dim]Nenhum modelo customizado encontrado.[/dim]")
-        console.print("Use 'hatcli model create' para criar um.")
-        return
-    tabela = Table(title="Modelos Customizados")
-    tabela.add_column("Nome", style="cyan")
-    tabela.add_column("Modelo Base", style="white")
-    tabela.add_column("Descrição", style="white")
-    tabela.add_column("Skills", style="green")
-    tabela.add_column("RAG", style="yellow")
-    for m in modelos:
-        skills = ", ".join(m.config.enabled_skills[:3])
-        if len(m.config.enabled_skills) > 3:
-            skills += "..."
-        # Verifica se existe índice RAG salvo em disco
-        rag_path = Path("models_custom/rag") / f"{m.name}.json"
-        rag = "✓" if rag_path.exists() else "–"
-        tabela.add_row(m.name, m.config.base_model, m.description, skills, rag)
-    console.print(tabela)
+    """Lista os especialistas."""
+    _table("Especialistas", ["Nome", "Modelo base", "RAG", "Descrição"],
+           [(m.name, m.base_model, "✓" if get_rag(m.name) else "–", m.description) for m in model_registry.list()])
 
 
 @model_app.command("create")
 def model_create(
-    nome: str = typer.Argument(..., help="Nome do modelo customizado"),
-    descricao: str = typer.Argument("", help="Descrição do modelo"),
+    nome: str,
+    descricao: str = typer.Argument("", help="Descrição"),
     base: str = typer.Option("llama3.2:1b", "--base", "-b", help="Modelo base"),
 ) -> None:
-    """Cria um novo modelo customizado (modo interativo)."""
+    """Cria um especialista (assistente interativo)."""
+    try:
+        check_name(nome)
+    except ValueError as exc:
+        _fail(str(exc))
     if model_registry.exists(nome):
-        console.print(f"[bold red]ERRO:[/bold red] O modelo '{nome}' já existe.")
-        raise typer.Exit(1)
-
-    if not descricao:
-        descricao = Prompt.ask("Descrição do modelo")
-
-    console.print(f"\n[bold]Criando modelo '{nome}'[/bold]")
-    console.print(f"Modelo base: {base}")
-
-    # Pergunta sobre system prompt
-    usar_padrao = Confirm.ask("Usar system prompt padrão para este modelo?", default=True)
-    if usar_padrao:
-        system_prompt = f"""Você é um especialista em {descricao}. 
-Responda sempre em português do Brasil, seja direto, prático e utilize as skills disponíveis quando necessário."""
-    else:
-        system_prompt = Prompt.ask("System prompt personalizado")
-
-    builder = ModelBuilder()
-    builder.set_basic_info(nome, descricao, base)
-    builder.set_system_prompt(system_prompt)
-
-    # Adicionar regras
-    adicionar_regras = Confirm.ask("Adicionar regras de comportamento?", default=False)
-    if adicionar_regras:
-        while True:
-            regra = Prompt.ask("Regra (deixe vazio para finalizar)", default="")
-            if not regra:
-                break
-            builder.add_rule(regra)
-
-    # Adicionar skills
-    adicionar_skills = Confirm.ask("Adicionar skills específicas?", default=False)
-    if adicionar_skills:
-        console.print("Skills disponíveis: " + ", ".join(s.name for s in skill_registry.list()))
-        while True:
-            skill = Prompt.ask("Nome da skill (deixe vazio para finalizar)", default="")
-            if not skill:
-                break
-            builder.add_skill(skill)
-
-    # Adicionar arquivos de contexto
-    adicionar_contexto = Confirm.ask("Adicionar arquivos de contexto?", default=False)
-    if adicionar_contexto:
-        while True:
-            caminho = Prompt.ask("Caminho do arquivo (deixe vazio para finalizar)", default="")
-            if not caminho:
-                break
-            builder.add_context_file(caminho)
-        builder.load_context_files()
-
+        _fail(f"O modelo '{nome}' já existe.")
+    descricao = descricao or Prompt.ask("Descrição do especialista")
+    builder = ModelBuilder().set_basic_info(nome, descricao, base)
+    default_prompt = (f"Você é um especialista em {descricao}. Responda em português do Brasil, "
+                      "de forma direta e prática.")
+    builder.set_system_prompt(Prompt.ask("System prompt", default=default_prompt))
+    while rule := Prompt.ask("Regra de comportamento (vazio encerra)", default=""):
+        builder.add_rule(rule)
+    while skill := Prompt.ask("Skill habilitada (vazio encerra)", default=""):
+        if not skill_registry.get(skill):
+            console.print(f"[{ui.WARN}]Skill desconhecida: {skill}[/]")
+        builder.add_skill(skill)
+    documents = []
+    while document := Prompt.ask("Documento de referência (vazio encerra)", default=""):
+        if Path(document).exists():
+            documents.append(document)
+        else:
+            console.print(f"[{ui.WARN}]Não encontrado: {document}[/]")
     builder.build()
-    console.print(f"\n[green]✓ Modelo '{nome}' criado com sucesso![/green]")
-    console.print(f"Use 'hatcli chat --model {nome}' para conversar com este modelo especializado.")
+    for document in documents:
+        model_rag_add(nome, document)
+    console.print(f"[{ui.OK}]✓ Especialista '{nome}' criado.[/] Use: hatcli chat --model {nome}")
 
 
 @model_app.command("use")
 def model_use(
-    nome: str = typer.Argument(..., help="Nome do modelo customizado"),
-    mensagem: str = typer.Argument("", help="Mensagem para enviar ao modelo"),
+    nome: str,
+    mensagem: str = typer.Argument("", help="Pergunta"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Aprova comandos sem perguntar"),
 ) -> None:
-    """Usa um modelo customizado para responder uma mensagem."""
-    modelo = model_registry.get(nome)
-    if not modelo:
-        console.print(f"[bold red]ERRO:[/bold red] Modelo '{nome}' não encontrado.")
-        console.print("Use 'hatcli model list' para ver os disponíveis.")
-        raise typer.Exit(1)
-
-    # Carrega RAG do disco se existir
-    from .models.rag import LightRAG, set_rag
-    rag_path = Path("models_custom/rag") / f"{nome}.json"
-    if rag_path.exists():
-        rag = LightRAG.load(str(rag_path))
-        set_rag(nome, rag)
-
-    chat = HatChat(custom_model_name=nome)
+    """Pergunta a um especialista (sem pergunta, abre o chat)."""
+    _model_or_fail(nome)
     if mensagem:
-        resposta = chat.ask(mensagem)
-        console.print(Panel(Markdown(resposta), title=f"modelo: {nome}", border_style="cyan"))
+        _one_shot(mensagem, nome, None, yes)
     else:
-        console.print(f"Modelo '{nome}' carregado. Use 'hatcli chat --model {nome}' para conversar interativamente.")
+        chat(sessao=None, modelo=nome, yes=yes)
 
 
 @model_app.command("delete")
-def model_delete(
-    nome: str = typer.Argument(..., help="Nome do modelo para deletar"),
-) -> None:
-    """Deleta um modelo customizado."""
-    if model_registry.delete(nome):
-        console.print(f"[green]Modelo '{nome}' deletado.[/green]")
-    else:
-        console.print(f"[yellow]Modelo '{nome}' não encontrado.[/yellow]")
+def model_delete(nome: str) -> None:
+    """Apaga um especialista seu."""
+    _model_or_fail(nome)
+    if not model_registry.delete(nome):
+        _fail(f"'{nome}' vem com a hatcli e não pode ser apagado.")
+    console.print(f"Modelo '{nome}' apagado.")
 
 
 @model_app.command("export")
-def model_export(
-    nome: str = typer.Argument(..., help="Nome do modelo"),
-    destino: str = typer.Argument(..., help="Caminho do arquivo de exportação"),
-) -> None:
-    """Exporta um modelo customizado para um arquivo JSON."""
-    modelo = model_registry.get(nome)
-    if not modelo:
-        console.print(f"[bold red]ERRO:[/bold red] Modelo '{nome}' não encontrado.")
-        raise typer.Exit(1)
-    modelo.config.save_to_file(Path(destino))
-    console.print(f"[green]Modelo '{nome}' exportado para '{destino}'[/green]")
+def model_export(nome: str, destino: str) -> None:
+    """Exporta para JSON."""
+    _model_or_fail(nome).config.save_to_file(Path(destino))
+    console.print(f"Exportado para '{destino}'")
 
 
 @model_app.command("import")
-def model_import(
-    origem: str = typer.Argument(..., help="Caminho do arquivo JSON do modelo"),
-) -> None:
-    """Importa um modelo customizado de um arquivo JSON."""
-    from .models.builder import ModelBuilder
+def model_import(origem: str) -> None:
+    """Importa de JSON."""
     try:
         config = ModelBuilder.import_from(origem)
-        console.print(f"[green]Modelo '{config.name}' importado com sucesso![/green]")
     except Exception as exc:
-        console.print(f"[bold red]ERRO:[/bold red] Falha ao importar: {exc}")
-        raise typer.Exit(1)
+        _fail(f"Falha ao importar: {exc}")
+    console.print(f"Modelo '{config.name}' importado.")
 
 
 @model_app.command("rag-add")
-def model_rag_add(
-    nome: str = typer.Argument(..., help="Nome do modelo customizado"),
-    caminho: str = typer.Argument(..., help="Caminho do arquivo ou diretório para indexar"),
-) -> None:
-    """Adiciona documentos ao índice RAG de um modelo customizado."""
-    from .models.rag import LightRAG, set_rag
-    modelo = model_registry.get(nome)
-    if not modelo:
-        console.print(f"[bold red]ERRO:[/bold red] Modelo '{nome}' não encontrado.")
-        raise typer.Exit(1)
-
+def model_rag_add(nome: str, caminho: str) -> None:
+    """Indexa um arquivo (texto ou PDF) ou pasta para o especialista."""
+    _model_or_fail(nome)
     rag = get_rag(nome) or LightRAG(name=nome)
-    p = Path(caminho)
-    if p.is_file():
-        total = rag.add_file(caminho)
-    elif p.is_dir():
-        total = rag.add_directory(caminho)
-    else:
-        console.print(f"[bold red]ERRO:[/bold red] Caminho não encontrado: {caminho}")
-        raise typer.Exit(1)
-
-    # Salva RAG em disco para persistir entre processos
-    rag_path = Path("models_custom/rag") / f"{nome}.json"
-    rag.save(str(rag_path))
+    try:
+        if Path(caminho).is_dir():
+            total = rag.add_directory(caminho)
+        else:
+            total = rag.add_file(caminho)
+    except Exception as exc:
+        _fail(str(exc))
     set_rag(nome, rag)
-    console.print(f"[green]✓ {total} chunk(s) adicionado(s) ao RAG do modelo '{nome}' (salvo em disco).[/green]")
+    console.print(f"[{ui.OK}]✓ {total} trecho(s) indexado(s)[/] ({len(rag.chunks)} no total)")
 
 
-app.add_typer(model_app)
+# ------------------------------------------------------------ configuração
+@app.command()
+def setup() -> None:
+    """Assistente de configuração (grava em ~/.hatcli/.env)."""
+    console.print(Panel.fit("[bold]Configuração da hatcli[/]", border_style=ui.ACCENT))
+    notes = {
+        "hatkg": "servidor da HAT (api.hatkg.com, portal ai.hatkg.com)",
+        "ollama": "Ollama local ou outro servidor",
+        "openai": "API da OpenAI", "anthropic": "API da Anthropic (Claude)", "grok": "API da xAI (Grok)",
+        "claude-cli": "assinatura Claude, via o CLI 'claude'", "codex-cli": "assinatura ChatGPT, via o CLI 'codex'",
+    }
+    for name in PROVIDERS:
+        console.print(f"  [{ui.ACCENT}]{name:<11}[/] {notes[name]}")
+    current = CONFIG.provider if CONFIG.provider in PROVIDERS else "hatkg"
+    provider = Prompt.ask("Provedor", choices=list(PROVIDERS), default=current)
+    values = {"DEFAULT_PROVIDER": provider}
+    keys = {"hatkg": ("HATCLI_API_KEY", CONFIG.hatcli_api_key), "ollama": ("HATCLI_API_KEY", CONFIG.hatcli_api_key),
+            "openai": ("OPENAI_API_KEY", CONFIG.openai_api_key),
+            "anthropic": ("ANTHROPIC_API_KEY", CONFIG.anthropic_api_key),
+            "grok": ("XAI_API_KEY", CONFIG.xai_api_key)}
+    if provider in HATKG_ALIASES:
+        default_url = CONFIG.ollama_base_url or DEFAULT_OLLAMA_URL
+        values["OLLAMA_BASE_URL"] = default_url if provider == "hatkg" else Prompt.ask("Endereço do servidor", default=default_url)
+    if provider.endswith("-cli"):
+        binary = provider.split("-")[0]
+        if not shutil.which(binary):
+            console.print(f"[{ui.WARN}]! O CLI '{binary}' não está instalado ou não está no PATH. "
+                          f"Instale e entre com a sua conta; depois rode 'hatcli doctor'.[/]")
+    else:
+        key_name, existing = keys[provider]
+        hint = " (enter mantém a atual)" if existing else ""
+        values[key_name] = Prompt.ask(f"Chave de API{hint}", password=True, default="", show_default=False) or existing or ""
+
+    save_user_env(values)
+    reload_config()
+    default = CONFIG.model if current == provider else DEFAULT_MODELS[provider]
+    try:
+        models = get_provider(CONFIG).list_models()
+        console.print(f"[{ui.OK}]✓ Conectado.[/] Modelos: {escape(', '.join(models[:12]))}")
+        if models and default not in models:
+            default = models[0]
+    except ProviderError as exc:
+        console.print(f"[{ui.WARN}]! {escape(str(exc))}[/]")
+    model = Prompt.ask("Modelo padrão", default=default)
+    values = {"DEFAULT_MODEL": model}
+    if provider in HATKG_ALIASES:
+        values["OLLAMA_MODEL"] = model
+    file = save_user_env(values)
+    reload_config()
+    console.print(f"[{ui.OK}]✓ Salvo em {file}[/] (permissão só para você). "
+                  "Troque de provedor a qualquer momento com /provider.")
 
 
-# ------------------------------------------------------------------ #
-# Config
-# ------------------------------------------------------------------ #
+app.command("config-setup", hidden=True)(setup)
+
+
 @app.command()
 def config() -> None:
-    """Mostra a configuração atual (sem expor segredos)."""
-    tabela = Table(title="Configuração hatcli")
-    tabela.add_column("Chave", style="cyan")
-    tabela.add_column("Valor", style="white")
-    tabela.add_row("provider", CONFIG.provider)
-    tabela.add_row("model", CONFIG.model)
-    tabela.add_row("ollama_base_url", CONFIG.ollama_base_url)
-    tabela.add_row("ollama_model", CONFIG.ollama_model)
-    tabela.add_row("max_tokens", str(CONFIG.max_tokens))
-    tabela.add_row("temperature", str(CONFIG.temperature))
-    tabela.add_row("openai_api_key", "configurada" if CONFIG.openai_api_key else "não")
-    tabela.add_row("anthropic_api_key", "configurada" if CONFIG.anthropic_api_key else "não")
-    tabela.add_row("google_api_key", "configurada" if CONFIG.google_api_key else "não")
-    tabela.add_row("sessions_dir", str(SESSIONS_DIR))
-    console.print(tabela)
+    """Mostra a configuração (sem expor segredos)."""
+    yes_no = lambda v: "configurada" if v else "não"
+    _table("Configuração", ["Chave", "Valor"], [
+        ("provider", CONFIG.provider), ("model", CONFIG.model),
+        ("ollama_base_url", CONFIG.ollama_base_url), ("max_tokens", CONFIG.max_tokens),
+        ("temperature", CONFIG.temperature), ("num_ctx", CONFIG.num_ctx),
+        ("hatcli_api_key", yes_no(CONFIG.hatcli_api_key)), ("xai_api_key", yes_no(CONFIG.xai_api_key)),
+        ("openai_api_key", yes_no(CONFIG.openai_api_key)),
+        ("anthropic_api_key", yes_no(CONFIG.anthropic_api_key)),
+        ("pasta de dados", paths.home()),
+    ])
 
 
 @app.command()
-def config_setup() -> None:
-    """Configuração interativa da hatcli (cria/atualiza o arquivo .env)."""
-    env_path = Path(".env")
-    exemplo_path = Path(".env.example")
-
-    valores: dict[str, str] = {}
-
-    console.print(Panel.fit("[bold]Configuração interativa da hatcli[/bold]", border_style="cyan"))
-
-    provedor = Prompt.ask(
-        "Provedor LLM padrão",
-        choices=["openai", "anthropic", "ollama"],
-        default=CONFIG.provider or "openai",
-    )
-    valores["DEFAULT_PROVIDER"] = provedor
-
-    if provedor == "openai":
-        valores["OPENAI_API_KEY"] = Prompt.ask("OPENAI_API_KEY", password=True)
-        valores["DEFAULT_MODEL"] = Prompt.ask("Modelo padrão", default="gpt-4o-mini")
-    elif provedor == "anthropic":
-        valores["ANTHROPIC_API_KEY"] = Prompt.ask("ANTHROPIC_API_KEY", password=True)
-        valores["DEFAULT_MODEL"] = Prompt.ask("Modelo padrão", default="claude-3-haiku-20240307")
-    else:
-        valores["OLLAMA_BASE_URL"] = Prompt.ask("Ollama base URL", default="http://localhost:11434")
-        valores["OLLAMA_MODEL"] = Prompt.ask("Modelo Ollama", default="llama3.2:1b")
-
-    valores["MAX_TOKENS"] = Prompt.ask("Max tokens", default="4096")
-    valores["TEMPERATURE"] = Prompt.ask("Temperature", default="0.7")
-
-    linhas = [f"{k}={v}" for k, v in valores.items()]
-    conteudo = "\n".join(linhas) + "\n"
-
-    if Confirm.ask(f"Gravar configuração em '{env_path}'?", default=True):
-        env_path.write_text(conteudo, encoding="utf-8")
-        console.print(f"[green]Configuração gravada em {env_path}[/green]")
-        console.print("[dim]Recarregue a hatcli para aplicar as mudanças.[/dim]")
+def models() -> None:
+    """Lista os modelos disponíveis no provedor."""
+    _require_config()
+    try:
+        names = get_provider(CONFIG).list_models()
+    except ProviderError as exc:
+        _fail(str(exc))
+    for name in names:
+        console.print(("● " if name == CONFIG.model else "  ") + escape(name))
 
 
-# ------------------------------------------------------------------ #
-# Doctor
-# ------------------------------------------------------------------ #
 @app.command()
 def doctor() -> None:
-    """Verifica a saúde da instalação da hatcli."""
-    console.print(Panel.fit("[bold]hatcli doctor[/bold] - verificação de saúde", border_style="cyan"))
+    """Verifica instalação e conexão."""
+    failures = 0
 
-    problemas = 0
+    def check(ok: bool, message: str, warn: bool = False) -> None:
+        nonlocal failures
+        mark, color = ("✓", ui.OK) if ok else ("!", ui.WARN) if warn else ("✗", ui.ERR)
+        failures += not ok and not warn
+        console.print(f"  [{color}]{mark}[/] {escape(message)}")
 
-    # 1. Configuração
-    console.print("\n[bold]1. Configuração[/bold]")
-    cfg_problemas = CONFIG.validate()
-    if cfg_problemas:
-        problemas += len(cfg_problemas)
-        for p in cfg_problemas:
-            console.print(f"  [red]✗[/red] {p}")
-    else:
-        console.print("  [green]✓[/green] Configuração válida")
+    console.print(f"[bold]hatcli doctor[/] v{__version__}")
+    check(True, f"Python {sys.version.split()[0]} em {sys.executable}")
+    problems = CONFIG.validate()
+    check(not problems, "; ".join(problems) or f"Configuração: {CONFIG.provider} / {CONFIG.model}")
+    if not problems:
+        try:
+            names = get_provider(CONFIG).list_models()
+            check(True, f"Conexão com o provedor ({len(names)} modelos)")
+            check(CONFIG.model in names, f"Modelo '{CONFIG.model}' disponível", warn=True)
+        except ProviderError as exc:
+            check(False, str(exc))
+    check(True, f"{len(skill_registry.list())} skills, {len(agent_registry.list())} agentes, "
+                f"{len(model_registry.list())} especialistas")
+    import shutil
 
-    # 2. Provedor
-    console.print("\n[bold]2. Provedor LLM[/bold]")
-    try:
-        prov = get_provider(CONFIG)
-        console.print(f"  [green]✓[/green] Provedor '{CONFIG.provider}' instanciado com sucesso")
-    except Exception as exc:
-        problemas += 1
-        console.print(f"  [red]✗[/red] Falha ao instanciar provedor: {exc}")
-
-    # 3. Skills
-    console.print("\n[bold]3. Skills[/bold]")
-    skills = skill_registry.list()
-    console.print(f"  [green]✓[/green] {len(skills)} skill(s) registrada(s)")
-    for s in skills:
-        console.print(f"      - {s.name}: {s.description}")
-
-    # 4. Agentes
-    console.print("\n[bold]4. Agentes[/bold]")
-    agentes = agent_registry.list()
-    console.print(f"  [green]✓[/green] {len(agentes)} agente(s) registrado(s)")
-    for a in agentes:
-        console.print(f"      - {a.name}: {a.description}")
-
-    # 5. Sessões
-    console.print("\n[bold]5. Sessões[/bold]")
-    sessoes = list_sessions()
-    console.print(f"  [green]✓[/green] {len(sessoes)} sessão(ões) salva(s)")
-
-    # 6. Git
-    console.print("\n[bold]6. Git[/bold]")
-    import subprocess
-    try:
-        resultado = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True)
-        if resultado.returncode == 0:
-            console.print("  [green]✓[/green] Repositório Git detectado")
-        else:
-            console.print("  [yellow]![/yellow] Não está dentro de um repositório Git")
-    except FileNotFoundError:
-        problemas += 1
-        console.print("  [red]✗[/red] Git não encontrado no PATH")
-
-    # Resumo
-    console.print("\n" + "=" * 50)
-    if problemas == 0:
-        console.print("[bold green]Tudo OK! A hatcli está pronta para uso.[/bold green]")
-    else:
-        console.print(f"[bold red]{problemas} problema(s) encontrado(s).[/bold red]")
+    check(bool(shutil.which("git")), "git disponível", warn=True)
+    check(graph.available(), "graft (mapa do código) instalado" if graph.available()
+          else "graft não instalado: rode 'hatcli graph install' (opcional)", warn=True)
+    for binary, what in (("claude", "assinatura Claude"), ("codex", "assinatura ChatGPT")):
+        check(bool(shutil.which(binary)), f"CLI '{binary}' ({what})" if shutil.which(binary)
+              else f"CLI '{binary}' ausente (só necessário para {what})", warn=True)
+    check(not plugins.untrusted_plugins(), "Plugins do projeto carregados (ou inexistentes)", warn=True)
+    if failures:
+        _fail(f"{failures} problema(s) encontrado(s).")
+    console.print(f"[bold {ui.OK}]Tudo pronto.[/]")
 
 
-# ------------------------------------------------------------------ #
-# Init
-# ------------------------------------------------------------------ #
 @app.command()
-def init(
-    nome: str = typer.Argument("meu-projeto", help="Nome do projeto a ser criado"),
-) -> None:
-    """Inicializa um novo projeto com estrutura padrão da hatcli."""
-    from .tools import write_file, run_shell
-
-    destino = Path(nome)
-    if destino.exists():
-        console.print(f"[bold red]ERRO:[/bold red] O diretório '{nome}' já existe.")
+def trust() -> None:
+    """Confia na pasta atual: carrega o .env e os plugins dela."""
+    folder = Path.cwd()
+    console.print(f"Plugins de [bold]{escape(str(folder))}[/] são código Python que rodará no seu computador.")
+    if not Confirm.ask("Confiar nesta pasta?", default=False):
         raise typer.Exit(1)
-
-    destino.mkdir(parents=True, exist_ok=True)
-
-    # Estrutura de pastas
-    (destino / "src").mkdir()
-    (destino / "tests").mkdir()
-    (destino / "docs").mkdir()
-    (destino / "skills_custom").mkdir()
-    (destino / "agents_custom").mkdir()
-
-    # Arquivos
-    write_file(str(destino / ".env.example"), """# Provedores de modelo
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
-GOOGLE_API_KEY=
-
-# Modelo local (Ollama)
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.2:1b
-
-# Provedor padrão (openai | anthropic | ollama)
-DEFAULT_PROVIDER=ollama
-
-# Modelo padrão
-DEFAULT_MODEL=llama3.2:1b
-
-# Configurações
-MAX_TOKENS=4096
-TEMPERATURE=0.7
-""")
-
-    write_file(str(destino / ".gitignore"), """.venv/
-.env
-__pycache__/
-*.pyc
-*.pyo
-*.egg-info/
-.dist-info/
-.build/
-.coverage
-.pytest_cache/
-.tox/
-.idea/
-.vscode/
-*.swp
-*.swo
-.DS_Store
-.hatcli/
-""")
-
-    write_file(str(destino / "README.md"), f"""# {nome}
-
-Projeto gerado pela hatcli.
-
-## Uso
-
-```bash
-pip install -e .
-hatcli chat
-```
-""")
-
-    write_file(str(destino / "src" / "__init__.py"), '"""Pacote principal."""\n')
-    write_file(str(destino / "src" / "main.py"), '''def hello():
-    return "Olá do projeto gerado pela hatcli!"
-
-
-if __name__ == "__main__":
-    print(hello())
-''')
-    write_file(str(destino / "tests" / "__init__.py"), "")
-    write_file(str(destino / "tests" / "test_main.py"), '''from src.main import hello
-
-
-def test_hello():
-    assert hello() == "Olá do projeto gerado pela hatcli!"
-''')
-    write_file(str(destino / "skills_custom" / "__init__.py"), "")
-    write_file(str(destino / "agents_custom" / "__init__.py"), "")
-
-    console.print(f"[green]Projeto '{nome}' criado com sucesso![/green]")
-    console.print(f"  cd {nome}")
-    console.print("  cp .env.example .env")
-    console.print("  pip install -e .")
-    console.print("  hatcli chat")
+    paths.trust(folder)
+    console.print(f"[{ui.OK}]✓ Pasta confiável.[/]")
 
 
 @app.command()
-def tui() -> None:
-    """Inicia a interface visual (TUI) profissional da hatcli."""
-    from .tui.app import HatTUIApp
-
-    app_tui = HatTUIApp()
-    app_tui.run()
+def init(nome: str = typer.Argument("meu-projeto", help="Nome do projeto")) -> None:
+    """Cria um projeto Python inicial."""
+    target = Path(nome)
+    if target.exists():
+        _fail(f"'{nome}' já existe.")
+    title = target.name
+    files = {
+        ".gitignore": ".venv/\n.env\n__pycache__/\n*.pyc\n*.egg-info/\n.pytest_cache/\n",
+        "README.md": f"# {title}\n\nProjeto gerado pela hatcli.\n\n## Testes\n\n```bash\npytest\n```\n",
+        "pyproject.toml": '[tool.pytest.ini_options]\npythonpath = ["."]\n',
+        "src/__init__.py": "",
+        "src/main.py": f'def hello():\n    return "Olá, {title}!"\n\n\nif __name__ == "__main__":\n    print(hello())\n',
+        "tests/test_main.py": 'from src.main import hello\n\n\ndef test_hello():\n    assert hello().startswith("Olá")\n',
+    }
+    for relative, content in files.items():
+        file = target / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+    console.print(f"[{ui.OK}]✓ Projeto '{escape(nome)}' criado.[/]  cd {escape(nome)} && hatcli")
 
 
 @app.command()
 def version() -> None:
-    """Mostra a versão da hatcli."""
-    from . import __version__
-
+    """Mostra a versão."""
     console.print(f"hatcli v{__version__}")
 
 
+def main() -> None:
+    try:
+        app(prog_name="hatcli")
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
 if __name__ == "__main__":
-    app()
+    main()

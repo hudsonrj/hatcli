@@ -1,4 +1,4 @@
-"""Classe base para Skills da hatcli."""
+"""Classe base para Skills."""
 
 from __future__ import annotations
 
@@ -15,26 +15,27 @@ class SkillResult:
 
 
 class Skill:
-    """Uma skill é uma capacidade especializada que a hatcli pode executar.
+    """Capacidade especializada.
 
-    Cada skill tem:
-      - name: identificador único
-      - description: o que ela faz
-      - fn: callable que recebe *args, **kwargs e retorna SkillResult ou str
+    safe:   não altera nada; roda sem pedir confirmação quando o LLM a chama.
+    prompt: o resultado é uma instrução que o LLM deve seguir (superpowers).
+    hidden: apelido mantido por compatibilidade, fora das listagens.
     """
 
-    def __init__(self, name: str, description: str, fn: Callable) -> None:
+    def __init__(self, name: str, description: str, fn: Callable,
+                 safe: bool = False, prompt: bool = False, hidden: bool = False) -> None:
         self.name = name
         self.description = description
         self.fn = fn
+        self.safe = safe
+        self.prompt = prompt
+        self.hidden = hidden
 
     def run(self, *args, **kwargs) -> SkillResult:
         try:
             result = self.fn(*args, **kwargs)
-            if isinstance(result, SkillResult):
-                return result
-            if isinstance(result, str):
-                return SkillResult(ok=True, output=result)
-            return SkillResult(ok=True, output=str(result))
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             return SkillResult(ok=False, output="", error=str(exc))
+        if isinstance(result, SkillResult):
+            return result
+        return SkillResult(ok=True, output=str(result))

@@ -1,4 +1,4 @@
-"""Interface TUI profissional da hatcli no estilo OpenCode."""
+"""Interface visual da hatcli."""
 
 from .app import HatTUIApp
 
