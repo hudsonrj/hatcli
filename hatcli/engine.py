@@ -19,13 +19,13 @@ from .context import inject_context
 from .models.rag import get_rag
 from .models.registry import model_registry
 from .plugins import load_all
-from .provider import LLMMessage, get_provider
+from .provider import LLMMessage, get_provider, recover_text_calls
 from .security import Permissions, is_sensitive_path, security_policy
 from .session import load_data, load_session, new_name, save_session
 from .skills import skill_registry
 from .tools import NATIVE_TOOLS, TOOL_DEFS, execute_tool
 
-MAX_STEPS = 25
+MAX_STEPS = int(os.getenv("HATCLI_MAX_STEPS", "60") or 60)
 CHANGING_TOOLS = {"run_shell", "write_file", "edit_file"}
 READ_ONLY = {"read_file", "list_files", "grep_files", "code_search", "code_outline",
              "code_callers", "code_map", "use_skill"}
@@ -96,6 +96,19 @@ def summarize(name: str, args: dict) -> str:
     return str(args)
 
 
+WORK_STYLE = (
+    "--- Como trabalhar ---\n"
+    "Quando pedirem para criar ou implementar algo (skill, script, app, correção), entregue de ponta a ponta: "
+    "grave os arquivos com write_file/edit_file (não deixe só código no chat), rode ou teste com run_shell para "
+    "verificar, corrija o que falhar e só então termine com um resumo curto: o que foi feito, onde está e como usar. "
+    "Não pare no meio para perguntar o que dá para decidir sozinho. No modo plano, apenas proponha. "
+    "Nunca escreva uma chamada de ferramenta como texto/JSON: use o mecanismo de ferramentas. "
+    "Nunca invente caminhos de exemplo (como /path/to/...): descubra com list_files/grep_files. "
+    "Para criar uma skill, grave ~/.hatcli/skills/<nome>/SKILL.md com frontmatter `name` (igual à pasta, "
+    "minúsculas e hífens) e `description`, mais o corpo com as instruções e, se preciso, scripts ao lado."
+)
+
+
 def system_prompt() -> str:
     base = CONFIG.system_prompt or (
         "Você é a hatcli, um assistente de programação no terminal. Seja direto e responda "
@@ -159,6 +172,7 @@ class Engine:
             parts = [self.custom_model.build_system_prompt(has_rag)]
         else:
             parts = [system_prompt()]
+        parts.append(WORK_STYLE)
         name, instructions = context_manager.project_instructions()
         if instructions:
             parts.append(f"--- Instruções do projeto ({name}) ---\n{instructions}")
@@ -521,6 +535,9 @@ class Engine:
                 response = self._request(outgoing, tools, on_text, on_thinking)
                 for key in self.usage:
                     self.usage[key] += response.usage.get(key, 0)
+                if not response.tool_calls:
+                    response.tool_calls = recover_text_calls(
+                        response.content, {d["name"] for d in self.tool_defs()})
                 events.step_end(response.content)
                 self.messages.append(
                     LLMMessage("assistant", response.content, tool_calls=response.tool_calls)
@@ -550,7 +567,7 @@ class Engine:
                     self.messages.append(
                         LLMMessage("tool", output, tool_call_id=call["id"], name=call.get("name", "")))
             else:
-                events.notice(f"Limite de {MAX_STEPS} passos atingido.")
+                events.notice(f"Limite de {MAX_STEPS} passos atingido. Diga 'continue' para seguir (HATCLI_MAX_STEPS aumenta o limite).")
         except (Cancelled, KeyboardInterrupt):
             cancel.set()
             if len(self.messages) == checkpoint + 1 or self.messages[-1].role != "assistant":

@@ -457,3 +457,30 @@ def test_claude_bridge_lists_tools(tmp_path):
     assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
     assert replies[1]["result"]["tools"][0]["name"] == "read_file"
     assert replies[2]["result"]["isError"] is True  # quem executa é a hatcli
+
+
+def test_recover_text_calls_variants():
+    from hatcli.provider import recover_text_calls
+
+    names = {"run_shell", "read_file"}
+    plain = '{"name": "run_shell", "arguments": {"command": "ls"}}'
+    assert recover_text_calls(plain, names)[0]["arguments"] == {"command": "ls"}
+    assert recover_text_calls("```json\n" + plain + "\n```", names)
+    assert recover_text_calls(f"<tool_call>{plain}</tool_call>", names)
+    assert recover_text_calls('{"function": {"name": "read_file", "arguments": "{\\"path\\": \\"a\\"}"}}', names)[0]["arguments"] == {"path": "a"}
+    assert len(recover_text_calls("[" + plain + "," + plain + "]", names)) == 2
+    # texto comum, nome desconhecido ou texto ao redor: não é chamada
+    assert recover_text_calls("Vou rodar " + plain, names) == []
+    assert recover_text_calls('{"name": "apagar_tudo", "arguments": {}}', names) == []
+    assert recover_text_calls('{"nome": "x"}', names) == []
+    assert recover_text_calls("", names) == []
+
+
+def test_engine_runs_tool_call_written_as_text(isolated):
+    (isolated / "a.txt").write_text("conteudo secreto")
+    fake = Fake('{"name": "read_file", "arguments": {"path": "a.txt"}}', "O arquivo diz: conteudo secreto")
+    engine = Engine(provider=fake, autosave=False)
+    engine.ask("leia a.txt")
+    tool_msgs = [m for m in engine.messages if m.role == "tool"]
+    assert tool_msgs and "conteudo secreto" in tool_msgs[0].content
+    assert engine.messages[-1].content.startswith("O arquivo diz")

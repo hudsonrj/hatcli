@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -163,3 +164,37 @@ def get_provider(config) -> BaseProvider:
 
         return OllamaProvider(config)
     raise ProviderError(f"Provedor não suportado: {name}")
+
+
+_FENCE = re.compile(r"^```[a-zA-Z]*\s*(.*?)\s*```$", re.S)
+_TAGS = re.compile(r"^<(tool_call|function_call|tool)>\s*(.*?)\s*</\1>$", re.S)
+
+
+def recover_text_calls(content: str, names: set[str]) -> list[dict]:
+    """Modelos pequenos às vezes escrevem a chamada de ferramenta como JSON no texto
+    em vez de usar o mecanismo de ferramentas. Se a resposta INTEIRA for isso, converte."""
+    text = (content or "").strip()
+    for pattern, group in ((_FENCE, 1), (_TAGS, 2)):
+        if match := pattern.match(text):
+            text = match.group(group).strip()
+    if not text or text[0] not in "{[":
+        return []
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return []
+    items = value if isinstance(value, list) else [value]
+    calls = []
+    for n, item in enumerate(items):
+        if not isinstance(item, dict):
+            return []
+        if isinstance(item.get("function"), dict):  # formato OpenAI
+            item = item["function"]
+        name = item.get("name") or item.get("tool")
+        args = next((item[k] for k in ("arguments", "parameters", "input", "args") if k in item), {})
+        if isinstance(args, str):
+            args = parse_arguments(args)
+        if name not in names or not isinstance(args, dict):
+            return []
+        calls.append({"id": f"text-{n}", "name": name, "arguments": args})
+    return calls
