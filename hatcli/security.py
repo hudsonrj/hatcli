@@ -100,7 +100,12 @@ class Permissions:
             return self.mode
         return requested
 
-    def allow(self, name: str, summary: str, once_only: bool = False) -> bool:
+    def allow(self, name: str, summary: str, once_only: bool = False, force: bool = False) -> bool:
+        """force: a política manda perguntar sempre, até no modo auto e mesmo que já tenha dito "sempre"."""
+        if force:
+            if self.mode in ("readonly", "plan") or self.confirm is None:
+                return False
+            return self.confirm(name, summary) in ("yes", "always")
         if self.mode == "auto":
             return True
         if self.mode in ("readonly", "plan") or self.confirm is None:

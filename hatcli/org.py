@@ -495,3 +495,81 @@ def run_tests(layer: Layer, answer: Optional[Callable[[str], str]] = None) -> li
         banned = [t for t in map(str, case.get("nao_deve_conter") or []) if _fold(t) in haystack]
         results.append({"pergunta": question, "ok": not missing and not banned, "faltou": missing, "proibido": banned})
     return results
+
+
+# ------------------------------------------------------------------ escolha automática de área/assunto
+ROUTE_MIN = 3.0      # pontuação mínima para assumir um assunto sem a pessoa pedir
+ROUTE_MARGIN = 1.3   # e vantagem sobre o segundo colocado
+_STOP = set("""a o as os um uma uns umas de do da dos das em no na nos nas por para com sem sobre entre ate que qual quais
+quem como quando onde porque e ou mas se ja nao sim mais menos muito pouco ao aos ha tem ter ser esta este esse essa isso isto quanto quantos quantas preciso posso gostaria
+meu minha seu sua nosso nossa voce eu me te lhe pode posso preciso quero gostaria favor fazer faca faz""".split())
+
+
+def _words(text: str) -> list[str]:
+    out = []
+    for w in re.findall(r"[a-z0-9]+", _fold(text)):
+        if w in _STOP or len(w) < 3:
+            continue
+        for suffix in ("coes", "oes", "ais", "eis", "es", "s"):
+            if w.endswith(suffix) and len(w) > len(suffix) + 3:
+                w = w[: -len(suffix)]
+                break
+        out.append(w[:6])  # radical, para "conciliar" casar com "conciliação"
+    return out
+
+
+def _profile_of(layer: Layer) -> dict[str, float]:
+    """Palavras que identificam a camada (título e palavras-chave pesam mais que a descrição)."""
+    weights: dict[str, float] = {}
+
+    def add(text: str, weight: float) -> None:
+        for w in _words(text):
+            weights[w] = max(weights.get(w, 0.0), weight)
+
+    add(layer.title.replace("-", " "), 3.0)
+    for key in layer.data.get("keywords") or []:
+        add(str(key), 2.5)
+    add(str(layer.data.get("description") or ""), 1.5)
+    for term in (layer.data.get("glossary") or {}):
+        add(str(term), 1.5)
+    return weights
+
+
+def route(text: str) -> Optional[Layer]:
+    """Escolhe a área ou o assunto da empresa que combina com a pergunta, ou None se não tiver certeza.
+
+    Usa o que a pessoa configurou (título, palavras-chave, descrição, glossário) e os próprios documentos da camada.
+    Só considera assuntos e áreas, e prefere o mais específico em caso de empate.
+    """
+    if not exists() or len(text.split()) < 4 or text.lstrip().startswith("/"):
+        return None
+    try:
+        everything = layers()
+    except ValueError:
+        return None
+    candidates = [item for item in everything if item.kind != "org"]
+    query = set(_words(text))
+    if not candidates or not query:
+        return None
+    profiles = {item.name: _profile_of(item) for item in candidates}
+    df: dict[str, int] = {}
+    for profile in profiles.values():
+        for w in profile:
+            df[w] = df.get(w, 0) + 1
+    n = len(candidates)
+    scored: list[tuple[float, Layer]] = []
+    for item in candidates:
+        meta = sum(weight * (1.0 + (1.0 / df[w] if n > 1 else 0.0)) for w, weight in profiles[item.name].items() if w in query)
+        hits, total = 0, 0
+        file = _index_file(item.name)
+        if (rag := _loaded.get((str(org_dir()), item.name))) or file.is_file():
+            rag = rag or LightRAG.load(file)
+            hits, total = rag.coverage(text)
+        content = 5.0 * hits / total if hits >= 2 and total and hits / total >= 0.4 else 0.0
+        scored.append((meta + content, item))
+    scored.sort(key=lambda pair: (-pair[0], pair[1].kind != "topic"))
+    if scored[0][0] < ROUTE_MIN:
+        return None
+    if len(scored) > 1 and scored[0][0] < scored[1][0] * ROUTE_MARGIN:
+        return None
+    return scored[0][1]

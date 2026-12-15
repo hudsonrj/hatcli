@@ -59,6 +59,7 @@ class HatConfig:
     max_tokens: int = 4096
     temperature: float = 0.7
     num_ctx: int = 16384
+    profile: str = "dev"  # perfil de uso: dev | gestor | analista | projetos | area
     auto_agent: bool = True  # escolhe sozinho o agente especialista de cada pedido
     timeout: float = 1800.0
     system_prompt: Optional[str] = None
@@ -84,6 +85,7 @@ class HatConfig:
             max_tokens=_number(v.get("MAX_TOKENS"), int, 4096),
             temperature=_number(v.get("TEMPERATURE"), float, 0.7),
             num_ctx=_number(v.get("HATCLI_NUM_CTX"), int, 16384),
+            profile=(v.get("HATCLI_PROFILE") or "dev").strip().lower(),
             auto_agent=v.get("HATCLI_AUTO_AGENT", "1").strip().lower() not in ("0", "false", "off", "no", "nao"),
             timeout=_number(v.get("HATCLI_TIMEOUT"), float, 1800.0),
             system_prompt=v.get("HATCLI_SYSTEM_PROMPT"),

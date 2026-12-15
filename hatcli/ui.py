@@ -17,6 +17,7 @@ TOOL_LABELS = {
     "read_file": "Ler",
     "write_file": "Escrever",
     "edit_file": "Editar",
+    "save_report": "Relatório",
     "list_files": "Listar",
     "grep_files": "Buscar",
 }

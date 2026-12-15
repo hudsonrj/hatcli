@@ -185,7 +185,7 @@ def test_import_skill_and_progressive_loading(tmp_path):
     assert agent_skills.load("revisar-sql", "references/guia.md") == "guia detalhado"
     assert agent_skills.load("revisar-sql", "../../.env").startswith("ERRO")
     assert agent_skills.remove("revisar-sql")
-    assert not [x for x in agent_skills.discover().values() if x.origin != "ecc"]
+    assert not [x for x in agent_skills.discover().values() if x.origin not in ("ecc", "receita")]
 
 
 def test_import_rejects_bad_skills(tmp_path):
@@ -583,7 +583,8 @@ def test_user_skill_overrides_ecc_and_switch_disables_bundle(isolated, monkeypat
     assert agent_skills.discover()["accessibility"].origin == "hatcli"
     monkeypatch.setenv("HATCLI_ECC", "0")
     assert all(s.origin != "ecc" for s in agent_skills.discover().values())
-    assert "find_skills" not in [d["name"] for d in Engine(provider=Fake(), autosave=False).tool_defs()]
+    assert any(s.origin == "receita" for s in agent_skills.discover().values())      # as receitas não dependem do ECC
+    assert "find_skills" in [d["name"] for d in Engine(provider=Fake(), autosave=False).tool_defs()]
 
 
 def test_ecc_agents_loaded_read_only_when_tools_have_no_write(isolated):

@@ -60,7 +60,7 @@ def recent_files(messages: list[LLMMessage], limit: int = 5) -> list[str]:
     seen: list[str] = []
     for message in reversed(messages):
         for call in reversed(message.tool_calls):
-            if call.get("name") in ("read_file", "write_file", "edit_file"):
+            if call.get("name") in ("read_file", "write_file", "edit_file", "save_report"):
                 path = str((call.get("arguments") or {}).get("path", ""))
                 if path and path not in seen:
                     seen.append(path)

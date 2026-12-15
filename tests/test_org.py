@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 from conftest import Fake
 from hatcli import org
 from hatcli.cli import app
-from hatcli.engine import Engine
+from hatcli.engine import Engine, Events
 from hatcli.models.rag import LightRAG, extract_text, get_rag
 from hatcli.models.registry import model_registry
 
@@ -239,3 +239,134 @@ def test_layers_without_description_are_filled_by_the_draft(docs):
     assert model_registry.get("beta.operacoes.logistica").description.endswith("logistica")   # nunca fica vazio
     org.apply_draft(layer, {"description": "Prazos e rotinas de logística"})
     assert org.find("beta.operacoes.logistica").data["description"] == "Prazos e rotinas de logística"
+
+
+# ---------------------------------------------------------------- 0.5: perfis, receitas, relatórios, roteamento
+from hatcli import agent_skills, commands, documents, profiles  # noqa: E402
+
+
+def test_profiles_change_style_and_hide_the_terminal_for_managers(isolated):
+    dev = Engine(provider=Fake(), autosave=False)
+    assert dev.profile == "dev" and "run_shell" in [d["name"] for d in dev.tool_defs()]
+    out = commands.handle(dev, "/perfil gestor").text
+    assert "gestor" in out and "terminal" in out
+    assert dev.profile == "gestor"
+    names = [d["name"] for d in dev.tool_defs()]
+    assert "run_shell" not in names and "save_report" in names and "read_file" in names
+    assert "CONCLUSÃO" in dev.messages[0].content and "Gestor" in dev.messages[0].content
+    commands.handle(dev, "/perfil analista")
+    assert "run_shell" in [d["name"] for d in dev.tool_defs()]                   # analista usa Python no terminal
+    assert commands.handle(dev, "/perfil xyz").text.startswith("Perfil desconhecido")
+    assert profiles.get("diretoria").key == "gestor" and profiles.get("scrum").key == "projetos"
+
+
+def test_profile_persists_and_new_engines_start_with_it(isolated, monkeypatch):
+    from hatcli.config import CONFIG, read_values
+
+    engine = Engine(provider=Fake(), autosave=False)
+    commands.handle(engine, "/perfil projetos")
+    assert read_values().get("HATCLI_PROFILE") == "projetos"
+    monkeypatch.setattr(CONFIG, "profile", "projetos")
+    assert Engine(provider=Fake(), autosave=False).profile == "projetos"
+
+
+def test_recipes_are_bundled_and_listed_by_profile(isolated):
+    names = {s.name for s in agent_skills.recipes()}
+    assert {"ata-de-reuniao", "status-report-projeto", "resumo-executivo", "analise-de-dados",
+            "comparar-documentos", "auditoria-de-documento"} <= names and len(names) >= 12
+    assert "analise-de-dados" in {s.name for s in agent_skills.recipes("analista")}
+    assert "analise-de-dados" not in {s.name for s in agent_skills.recipes("projetos")}
+    gestor = Engine(provider=Fake(), autosave=False)
+    commands.handle(gestor, "/perfil projetos")
+    assert "- ata-de-reuniao:" in gestor.messages[0].content                    # a receita do perfil vai no prompt
+    assert "- analise-de-dados:" not in gestor.messages[0].content
+    assert "ata-de-reuniao" in commands.handle(gestor, "/receitas").text
+    assert "Passo" not in agent_skills.catalog() and "save_report" in agent_skills.load("ata-de-reuniao")
+
+
+def test_save_report_writes_office_files_that_can_be_read_back(isolated, tmp_path):
+    md = ("# Status do projeto\n\nSituação: **atenção**.\n\n## Entregas\n| Entrega | Dono | Valor |\n|---|---|---|\n"
+          "| API | Ana | 12.5 |\n| Painel | Bruno | 007 |\n\n- risco um\n- risco dois\n\n1. aprovar\n2. contratar\n")
+    for ext in ("docx", "xlsx", "html", "csv", "md"):
+        assert "salvo" in documents.save(str(tmp_path / f"r.{ext}"), md)
+    from hatcli.models.rag import extract_text
+
+    docx = extract_text(tmp_path / "r.docx")
+    assert "Status do projeto" in docx and "Ana" in docx and "risco dois" in docx
+    xlsx = extract_text(tmp_path / "r.xlsx")
+    assert "Entrega | Dono | Valor" in xlsx and "Painel | Bruno | 007" in xlsx
+    html = (tmp_path / "r.html").read_text()
+    assert "<table>" in html and "<strong>atenção</strong>" in html and "<title>Status do projeto</title>" in html
+    assert (tmp_path / "r.csv").read_text(encoding="utf-8-sig").splitlines()[1] == "API;Ana;12.5"
+    with pytest.raises(ValueError):
+        documents.save(str(tmp_path / "x.pdf"), md)
+    with pytest.raises(ValueError):
+        documents.save(str(tmp_path / "x.csv"), "sem tabela")
+
+
+def test_html_escapes_content(tmp_path):
+    documents.save(str(tmp_path / "e.html"), "# T\n\n<script>alert(1)</script> & mais")
+    assert "<script>alert" not in (tmp_path / "e.html").read_text()
+
+
+def test_save_report_through_the_engine_respects_modes_and_undo(isolated):
+    fake = Fake()
+    from hatcli.provider import LLMResponse
+
+    fake.responses = [LLMResponse("", tool_calls=[{"id": "1", "name": "save_report",
+                                                   "arguments": {"path": "rel.docx", "content": "# Oi\n\ntexto"}}]),
+                      LLMResponse("salvei")]
+    from hatcli.security import Permissions
+
+    engine = Engine(provider=fake, permissions=Permissions("edits"), autosave=False)
+    engine.ask("faça um relatório")
+    assert (isolated / "rel.docx").is_file()                    # modo edits aprova sem perguntar
+    engine.undo()
+    assert not (isolated / "rel.docx").exists()                 # e dá para desfazer
+    plan = Engine(provider=Fake(), permissions=Permissions("plan"), autosave=False)
+    assert "save_report" not in [d["name"] for d in plan.tool_defs()]
+
+
+def _company(docs_by_topic):
+    run("org", "init", "Acme")
+    for area, topics in docs_by_topic.items():
+        run("org", "area", "add", area)
+        for topic, text in topics.items():
+            folder = org.org_dir() / "src" / topic
+            folder.mkdir(parents=True)
+            (folder / "doc.md").write_text(text)
+            run("org", "topic", "add", area, topic, "--docs", str(folder))
+
+
+def test_company_topic_is_chosen_automatically_from_the_question(isolated):
+    _company({"financeiro": {"reembolso": "Reembolso de viagem: hospedagem limite de R$ 450 por diária, aprovação do gestor.",
+                             "conciliacao": "Conciliação bancária: prazo de 5 dias úteis, divergências acima de R$ 10.000 vão ao controller."},
+              "rh": {"ferias": "Férias: o colaborador pode parcelar em até três períodos, sendo um de 14 dias corridos."}})
+    assert org.route("qual o limite de hospedagem por diária no reembolso de viagem?").title == "reembolso"
+    assert org.route("quantos dias úteis tenho para fazer a conciliação bancária?").title == "conciliacao"
+    assert org.route("posso parcelar minhas férias em três períodos?").title == "ferias"
+    for vague in ("bom dia tudo bem", "escreva um poema sobre o mar", "explique o que é uma lista em python",
+                  "qual a capital da França hoje", "oi"):
+        assert org.route(vague) is None, vague
+
+
+def test_engine_uses_company_context_when_routed_and_respects_the_switch(isolated):
+    _company({"financeiro": {"reembolso": "Reembolso de viagem: hospedagem limite de R$ 450 por diária, aprovação do gestor."}})
+    fake = Fake("R$ 450 [doc.md]", "resposta sem contexto")
+    engine = Engine(provider=fake, autosave=False)
+    notes = []
+
+    class Ev(Events):
+        def notice(self, text):
+            notes.append(text)
+
+    engine.ask("qual o limite de hospedagem por diária no reembolso de viagem?", Ev())
+    sent = " ".join(m.content for m in fake.calls[0][0])
+    assert "R$ 450" in sent and "Contexto da empresa" in sent and any("Consultando" in n for n in notes)
+    assert engine.active_specialist == "financeiro/reembolso"
+    engine.auto_agent = False
+    engine.ask("qual o limite de hospedagem por diária no reembolso de viagem?", Ev())
+    assert "Contexto da empresa" not in fake.calls[1][0][-1].content
+    explicit = Engine(provider=Fake("ok"), custom_model="financeiro/reembolso", autosave=False)
+    explicit.ask("qual o limite de hospedagem por diária no reembolso de viagem?")
+    assert explicit.active_specialist == ""                      # quem escolheu à mão não é sobrescrito

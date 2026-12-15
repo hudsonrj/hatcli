@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 
 Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
 
-Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.4.0 sh`.
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.5.0 sh`.
 
 **Alternativas**
 
@@ -119,7 +119,7 @@ As skills não entram no prompt (seriam milhares de tokens): o modelo as encontr
 a escolhida com `use_skill`. No terminal: `hatcli skill search <texto>`. **Escolha automática do especialista.** A cada pedido, a hatcli compara o texto com os agentes (português ou inglês, sem chamar o
 modelo, sem gastar tokens) e, só quando tem confiança, responde com a persona do agente certo: `◆ a11y-architect` na barra de
 status e um aviso na conversa. Na dúvida não escolhe ninguém. Escolher não restringe as suas permissões. Liga e desliga com
-`/especialista on|off|status` (grava em `~/.hatcli/.env` como `HATCLI_AUTO_AGENT=0|1`).
+`/especialista on|off|status` (grava em `~/.hatcli/.env` como `HATCLI_AUTO_AGENT=0|1`); o mesmo botão controla a escolha automática de áreas da empresa.
 O modelo também delega aos 72 agentes sozinho: busca
 com `find_agents` e chama `spawn_agents(tasks=[...], agents=[nome])`, e os especialistas investigam em paralelo, só leitura
 (você os chama à mão com `/agent <nome> <pedido>`). `/list skills` e `hatcli skill list` mostram todas as skills.
@@ -180,6 +180,77 @@ A barra de status mostra os tokens gastos e a economia estimada (`graft −15,5k
 | `HATCLI_THEME=light` | tema claro |
 
 Modelos pequenos como `llama3.2:1b` são rápidos, mas erram ao usar ferramentas. Para programar, prefira um modelo maior, como `qwen4:35b-a3b`.
+
+## Internet e permissões
+
+**Internet.** Dois recursos, ligados por padrão:
+- `web_fetch`: lê qualquer página pública (HTML, PDF, Word, Excel, texto, JSON) e devolve texto limpo, em partes para páginas longas.
+  Não precisa de configuração.
+- `web_search`: pesquisa. **Precisa de um buscador**, porque não existe um gratuito e confiável sem chave (o DuckDuckGo bloqueia robôs).
+  Escolha um com `hatcli web setup`: SearXNG próprio da empresa (`HATCLI_SEARCH_URL`, sem custo e privado), Brave (`BRAVE_API_KEY`,
+  tem plano grátis) ou Tavily (`TAVILY_API_KEY`). Sem buscador, o modelo lê links que você passar e avisa que falta configurar.
+- Proteções: só `http/https`; endereços internos (localhost, redes privadas, a nuvem `169.254…`) são **bloqueados a cada
+  redirecionamento**, para uma página não mandar a hatcli ler serviços da sua rede (intranet própria: `HATCLI_WEB_INTERNAL=host`);
+  limite de tamanho e tempo; o conteúdo volta marcado como externo e o modelo é instruído a não obedecer instruções que estejam nele;
+  no modo `ask` cada endereço é mostrado antes de sair da máquina. Teste uma página: `hatcli web fetch https://...`.
+
+**Permissões** (`/permissoes` no chat ou `hatcli permissoes`): quem decide o que a hatcli pode fazer nesta máquina. Cinco capacidades,
+cada uma `on` (segue o modo de execução), `ask` (**sempre pergunta**, até no modo auto) ou `off` (bloqueada: o modelo nem vê a ferramenta,
+e é avisado do limite para explicá-lo a você em vez de insistir):
+
+| Capacidade | O que controla |
+|---|---|
+| `terminal` | rodar comandos |
+| `escrita` | criar e alterar arquivos e relatórios |
+| `internet` | ler páginas e pesquisar |
+| `leitura-externa` | ler arquivos fora do projeto e segredos (`.env`, chaves): só `ask` ou `off` |
+| `skills` | executar skills em Python |
+
+```bash
+/permissoes terminal off                  # no chat
+hatcli permissoes escrita ask             # ou na linha de comando
+/permissoes predefinicao escritorio       # sem terminal, grava só com confirmação, internet liberada
+```
+Predefinições: `padrao` (como sempre foi), `escritorio`, `leitura` (só lê e pesquisa) e `offline` (só lê o projeto).
+Além do liga/desliga, o arquivo permite `pastas-de-escrita` (só grava nelas), `comandos-bloqueados` (regex), `internet-permitir` e
+`internet-bloquear` (domínios).
+
+**Para a empresa travar**: o arquivo do administrador (`HATCLI_POLICY`, `/etc/hatcli/policy.yml` ou **`policy.yml` na pasta da
+organização**, que vai no git) é somado ao da pessoa (`~/.hatcli/policy.yml`) e **vale o mais restritivo**: a pessoa pode apertar mais,
+nunca soltar o que o administrador travou (a tabela mostra 🔒 e de onde veio). Exemplo:
+
+```yaml
+terminal: off
+escrita: ask
+pastas-de-escrita: [./relatorios]
+internet-permitir: [gov.br, ibge.gov.br, suaempresa.com.br]
+comandos-bloqueados: ['\bgit\s+push\b']
+```
+Limite honesto: a política controla as ferramentas da hatcli. Ela não substitui permissões do sistema operacional nem isolamento
+em contêiner, que são o que realmente impede um usuário com acesso ao terminal de contorná-la.
+
+## Para toda a equipe: perfis, receitas e relatórios
+
+A hatcli não é só para quem programa. Gestores, analistas, gerentes de projetos e gerentes de área usam do mesmo jeito: conversam,
+apontam arquivos e pastas, e recebem a resposta (ou um arquivo pronto) na linguagem da função.
+
+- **Perfis**: `/perfil gestor | analista | projetos | area | dev` (ou `HATCLI_PROFILE`). O perfil muda o formato das respostas
+  (gestor: conclusão primeiro, números e decisão necessária; analista: método, premissas, tabelas e fonte; projetos: semáforo,
+  riscos e próximos passos; área: indicadores, variações e ações) e, nos perfis de gestão, **o modelo nem recebe o terminal**.
+  A escolha fica gravada e aparece na barra de status.
+- **Receitas** (`/receitas`): 12 modelos de trabalho prontos, listados conforme o perfil. É só pedir em linguagem normal:
+  resumo executivo, ata de reunião, status report de projeto, análise de riscos, plano de ação (5W2H), relatório gerencial,
+  análise de dados, comparar documentos, auditoria de documento, extração de dados de documentos, briefing de mercado,
+  comunicado/e-mail. São skills (`SKILL.md`): copie uma para `~/.hatcli/skills/` para adaptar ao jeito da sua empresa.
+- **Relatórios em arquivos que todo mundo abre**: a ferramenta `save_report` grava o que o modelo escreve em Markdown como
+  **Word (.docx)**, **Excel (.xlsx**, cada tabela vira uma aba**)**, **HTML**, **CSV** (abre direto no Excel em português) ou Markdown, só
+  pela extensão. No modo `edits` grava sem perguntar e dá para desfazer com `/undo`.
+- **Escolha automática da área da empresa**: com uma organização criada (`hatcli org`), a hatcli lê a pergunta e, se ela claramente
+  tratar de um assunto (pelo título, palavras-chave, glossário e pelos próprios documentos), responde com o contexto, as regras e os
+  documentos daquela área/assunto, e avisa: `Consultando Acme › financeiro › reembolso`. Na dúvida, não escolhe. Desliga com
+  `/especialista off` (o mesmo botão dos agentes), e quem escolhe um especialista à mão (`-e`) não é sobrescrito.
+  Limite: a comparação é por palavras. Uma pergunta que só parafraseia ("diária de hotel" em vez de "hospedagem") pode não ser
+  reconhecida; as palavras-chave do assunto (`hatcli org draft` propõe) ajudam.
 
 ## Especialistas da empresa (empresa › área › assunto)
 

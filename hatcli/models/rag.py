@@ -246,6 +246,14 @@ class LightRAG:
         scored.sort(key=lambda x: (-x[0], x[1]))
         return [self.chunks[i] for _, i in scored[:top_k]]
 
+    def coverage(self, query: str) -> tuple[int, int]:
+        """(termos da pergunta presentes no melhor trecho, termos da pergunta): mede se os documentos tratam do assunto."""
+        terms = {t[:6] for t in self._tokenize(query)}  # radical: "conciliar" ≈ "conciliação"
+        if getattr(self, "_stems_for", None) is not self._terms:
+            self._stems, self._stems_for = [{t[:6] for t in freq} for freq in self._terms], self._terms
+        best = max((len(terms & stems) for stems in self._stems), default=0)
+        return best, len(terms)
+
     def get_context(self, query: str, top_k: int = 5, max_chars: int = 6000) -> str:
         parts: list[str] = []
         total = 0

@@ -28,6 +28,7 @@ class AgentSkill:
     description: str
     folder: Path
     origin: str
+    profiles: tuple = ()  # perfis para os quais a receita é listada (vazio: todos)
 
     def body(self) -> str:
         return _split((self.folder / "SKILL.md").read_text(encoding="utf-8", errors="replace"))[1]
@@ -58,7 +59,9 @@ def _read(folder: Path, origin: str) -> AgentSkill | None:
     name, description = str(meta.get("name") or ""), str(meta.get("description") or "")
     if not NAME.fullmatch(name) or len(name) > 64 or not description.strip():
         return None
-    return AgentSkill(name, " ".join(description.split())[:1024], folder, origin)
+    raw = meta.get("perfil") or []
+    perfis = tuple(p.strip().lower() for p in (raw.split(",") if isinstance(raw, str) else raw) if str(p).strip())
+    return AgentSkill(name, " ".join(description.split())[:1024], folder, origin, perfis)
 
 
 def roots() -> list[tuple[str, Path]]:
@@ -68,6 +71,7 @@ def roots() -> list[tuple[str, Path]]:
                   ("projeto", Path.cwd() / ".claude" / "skills")]
     if os.getenv("HATCLI_CLAUDE_SKILLS", "1") != "0":
         found.append(("claude", Path.home() / ".claude" / "skills"))
+    found.append(("receita", paths.BUNDLED_RECIPES))  # as suas e as do projeto vêm antes
     if os.getenv("HATCLI_ECC", "1") != "0":
         found.append(("ecc", paths.BUNDLED_ECC / "skills"))  # por último: as suas sempre ganham
     return found
@@ -88,7 +92,7 @@ def _scan(origin: str, root: Path) -> dict[str, "AgentSkill"]:
 def discover() -> dict[str, AgentSkill]:
     skills: dict[str, AgentSkill] = {}
     for origin, root in roots():
-        if origin == "ecc":
+        if origin in ("ecc", "receita"):
             if str(root) not in _BUNDLED:
                 _BUNDLED[str(root)] = _scan(origin, root)
             found = _BUNDLED[str(root)]
@@ -102,17 +106,34 @@ def discover() -> dict[str, AgentSkill]:
 CATALOG_LIMIT = 40
 
 
-def catalog(limit: int = CATALOG_LIMIT) -> str:
-    """Poucas skills: lista tudo. Muitas (pacote ECC): só as suas + aviso para buscar com find_skills."""
+def recipes(profile: str = "") -> list["AgentSkill"]:
+    """Receitas de trabalho; com perfil, só as indicadas para ele."""
+    found = [s for s in discover().values() if s.origin == "receita"]
+    return [s for s in found if not profile or not s.profiles or profile in s.profiles]
+
+
+def recipes_text(profile: str = "") -> str:
+    mine, others = recipes(profile), [s for s in recipes() if s not in recipes(profile)]
+    rows = "\n".join(f"- **{s.name}** — {s.description}" for s in mine)
+    more = ("\n\nOutras receitas (de outros perfis): " + ", ".join(s.name for s in others)) if others else ""
+    head = f"Receitas para o perfil **{profile}**" if profile and profile != "dev" else "Receitas disponíveis"
+    return (f"{head} (peça em linguagem normal, ex.: \"faça uma ata com estas anotações\"; o assistente usa a receita):\n\n"
+            f"{rows}{more}")
+
+
+def catalog(limit: int = CATALOG_LIMIT, profile: str = "") -> str:
+    """Poucas skills: lista tudo. Muitas (ECC): só as suas e as receitas do perfil + aviso para buscar com find_skills."""
     skills = list(discover().values())
     if not skills:
         return ""
-    mine = [s for s in skills if s.origin != "ecc"][:limit]
-    bundled = sum(1 for s in skills if s.origin == "ecc")
+    listed_recipes = set(s.name for s in recipes(profile)) if profile and profile != "dev" else set()
+    mine = [s for s in skills if s.origin not in ("ecc", "receita") or s.name in listed_recipes][:limit]
+    bundled = sum(1 for s in skills if s.origin in ("ecc", "receita") and s.name not in listed_recipes)
     rows = "\n".join(f"- {s.name}: {s.description[:200]}" for s in mine)
     if not bundled:
         return f"Skills instaladas (carregue com use_skill quando a tarefa combinar):\n{rows}"
-    head = (f"Há {bundled} skills do pacote ECC (arquitetura, testes, segurança, linguagens, frameworks…). "
+    head = (f"Há {bundled} skills prontas (receitas de trabalho como ata, status e riscos; arquitetura, testes, segurança, "
+            "linguagens, frameworks…). "
             "Para uma tarefa especializada, busque com find_skills(query) e carregue com use_skill(name).")
     return head + (f"\nSkills suas (use_skill):\n{rows}" if rows else "")
 

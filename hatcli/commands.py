@@ -29,7 +29,11 @@ MODE_INFO = {
 COMMANDS = {
     "/help": "mostra a ajuda",
     "/copy": "copia a última resposta (/copy all: a conversa toda; atalho ctrl+y)",
-    "/especialista": "escolha automática do agente especialista: on | off | status (também /specialist)",
+    "/permissoes": "o que a hatcli pode fazer: terminal, escrita, internet… (on | ask | off, ou uma predefinição)",
+    "/web": "acesso à internet: on | off | status",
+    "/perfil": "perfil de uso: gestor | analista | projetos | area | dev (muda o jeito de responder)",
+    "/receitas": "modelos de trabalho prontos (ata, status, riscos, resumo executivo…)",
+    "/especialista": "escolha automática de agente especialista e de área da empresa: on | off | status",
     "/mode": "modo de execução: plan | ask | edits | auto",
     "/plan": "liga/desliga o modo plano (só lê e propõe)",
     "/auto": "liga/desliga a execução automática",
@@ -124,6 +128,14 @@ def handle(engine: Engine, line: str) -> Outcome:
         if command == "/memory":
             return Outcome("text", context_manager.remember(rest) if rest else
                            (context_manager.read_memory() or "Nenhuma anotação ainda. Use `/memory <anotação>`."))
+        if command in ("/permissoes", "/permissões", "/permissions"):
+            return Outcome("text", _permissions(engine, rest))
+        if command == "/web":
+            return Outcome("text", _web(engine, rest))
+        if command in ("/perfil", "/profile"):
+            return Outcome("text", _profile(engine, rest))
+        if command in ("/receitas", "/recipes"):
+            return Outcome("text", agent_skills.recipes_text(engine.profile))
         if command in ("/especialista", "/specialist"):
             return Outcome("text", _specialist(engine, rest.lower()))
         if command == "/resume":
@@ -244,6 +256,70 @@ def _context(engine: Engine) -> str:
                  f"em {engine.graph_calls} consulta(s). Estimativa: conta o arquivo inteiro que o `code_outline` "
                  f"poupou de ler, reenviado a cada requisição.")
     return text.replace(",", ".")
+
+
+def _refresh(engine: Engine) -> None:
+    if engine.messages:
+        engine.messages[0] = engine._system()  # o prompt lista o que está bloqueado
+
+
+def _permissions(engine: Engine, arg: str) -> str:
+    from . import policy
+
+    words = arg.split()
+    try:
+        if not words or words[0] == "status":
+            return policy.table()
+        if words[0] in ("predefinicao", "predefinição", "preset", "perfil"):
+            if len(words) < 2:
+                return "Predefinições:\n" + "\n".join(f"- `{k}`: {v}" for k, v in policy.PRESET_HELP.items())
+            policy.apply_preset(words[1].lower())
+            _refresh(engine)
+            return f"Predefinição **{words[1]}** aplicada.\n\n{policy.table()}"
+        if words[0] in ("reset", "padrao", "padrão", "limpar"):
+            policy.reset()
+            _refresh(engine)
+            return f"Suas escolhas foram apagadas (travas do administrador continuam).\n\n{policy.table()}"
+        if len(words) == 2:
+            warning = policy.set_state(words[0], words[1])
+            _refresh(engine)
+            return (warning + "\n\n" if warning else "") + policy.table()
+    except ValueError as exc:
+        return str(exc)
+    return "Use: `/permissoes`, `/permissoes <capacidade> on|ask|off`, `/permissoes predefinicao <nome>` ou `/permissoes reset`."
+
+
+def _web(engine: Engine, arg: str) -> str:
+    from . import policy, web
+
+    arg = arg.strip().lower()
+    if arg in ("on", "ligar", "liga"):
+        note = policy.set_state("internet", "on")
+        _refresh(engine)
+        return (note + "\n\n" if note else "") + web.status()
+    if arg in ("off", "desligar", "desliga"):
+        policy.set_state("internet", "off")
+        _refresh(engine)
+        return web.status()
+    return web.status()
+
+
+def _profile(engine: Engine, arg: str) -> str:
+    from . import profiles
+    from .config import save_user_env
+
+    arg = arg.strip().lower()
+    if not arg or arg == "status":
+        current = profiles.PROFILES[engine.profile]
+        return (f"Perfil atual: **{current.key}** — {current.title}.\n\n{profiles.table()}\n\n"
+                "Troque com `/perfil <nome>`; a escolha fica gravada para as próximas conversas.")
+    try:
+        profile = engine.use_profile(arg)
+    except ValueError as exc:
+        return str(exc)
+    save_user_env({"HATCLI_PROFILE": profile.key})
+    note = "" if profile.shell else " Neste perfil o modelo não usa o terminal."
+    return f"Perfil: **{profile.key}** — {profile.title}.{note} Veja as receitas com `/receitas`."
 
 
 def _specialist(engine: Engine, arg: str) -> str:

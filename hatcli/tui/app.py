@@ -183,6 +183,13 @@ class HatTUIApp(App):
         label, color = {"plan": ("PLANO", ui.OK), "ask": ("perguntar", ui.MUTED),
                         "edits": ("editar", ui.WARN), "auto": ("⚠ AUTOMÁTICO", ui.ERR)}.get(mode, (mode, ui.MUTED))
         status.append(f"  ⇥ {label}", style=color)
+        from .. import policy
+
+        blocked = [c for c in policy.CAPS if policy.state(c) == "off" and c != "skills"]
+        if blocked:
+            status.append("  ⛔ " + ",".join(blocked), style=ui.WARN)
+        if engine.profile != "dev":
+            status.append(f"  ☺ {engine.profile}", style=ui.ACCENT)
         if engine.active_specialist:
             status.append(f"  ◆ {engine.active_specialist}", style=ui.ACCENT)
         elif engine.auto_agent:
@@ -428,7 +435,7 @@ class HatTUIApp(App):
         prompt.replace(new, (row, col - len(old)), (row, col))
         # comandos sem argumento executam direto no enter
         if submit and new.strip() in ("/help", "/new", "/resume", "/sessions", "/model", "/expert", "/mode", "/plan",
-                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit", "/copy", "/especialista"):
+                                      "/auto", "/provider", "/compact", "/context", "/undo", "/todo", "/quit", "/copy", "/especialista", "/receitas", "/permissoes", "/web"):
             self.post_message(Prompt.Submitted(new.strip()))
 
     def on_prompt_menu(self, event: Prompt.Menu) -> None:

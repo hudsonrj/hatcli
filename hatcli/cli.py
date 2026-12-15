@@ -232,6 +232,8 @@ org_topic_app = typer.Typer(help="Assuntos dentro de uma área.", no_args_is_hel
 org_app.add_typer(org_area_app, name="area")
 org_app.add_typer(org_topic_app, name="topic")
 app.add_typer(org_app, name="org")
+web_app = typer.Typer(help="Acesso à internet.", no_args_is_help=True)
+app.add_typer(web_app, name="web")
 
 
 @skill_app.command("list")
@@ -761,6 +763,83 @@ def org_path() -> None:
     from . import org
 
     console.print(f"{org.org_dir()}  ({'existe' if org.exists() else 'ainda não criada'})")
+
+
+
+# ------------------------------------------------------------ permissões e internet
+@app.command("permissoes")
+def permissions_command(
+    capacidade: str = typer.Argument("", help="terminal | escrita | internet | leitura-externa | skills | predefinicao | reset"),
+    valor: str = typer.Argument("", help="on | ask | off (ou o nome da predefinição)"),
+) -> None:
+    """Mostra e muda o que a hatcli pode fazer nesta máquina (rodar comandos, gravar, internet…)."""
+    from . import policy
+
+    try:
+        if not capacidade or capacidade == "status":
+            pass
+        elif capacidade in ("predefinicao", "predefinição", "preset"):
+            if not valor:
+                for k, v in policy.PRESET_HELP.items():
+                    console.print(f"  [bold]{k}[/]: {escape(v)}")
+                return
+            policy.apply_preset(valor)
+        elif capacidade == "reset":
+            policy.reset()
+        else:
+            if note := policy.set_state(capacidade, valor):
+                console.print(f"[{ui.WARN}]! {escape(note)}[/]")
+    except ValueError as exc:
+        _fail(str(exc))
+    console.print(Markdown(policy.table()))
+    console.print(f"\n[{ui.MUTED}]Seu arquivo: {policy.user_file()}   ·   Do administrador: "
+                  f"{', '.join(str(f) for f in policy.admin_files())}[/]")
+
+
+@web_app.command("status")
+def web_status() -> None:
+    """Mostra se a internet está liberada e qual buscador está configurado."""
+    from . import web
+
+    console.print(Markdown(web.status()))
+
+
+@web_app.command("setup")
+def web_setup() -> None:
+    """Configura o buscador (SearXNG próprio, Brave ou Tavily). Ler páginas não precisa de configuração."""
+    from . import web
+
+    console.print("Ler páginas (web_fetch) já funciona sem configurar. Para PESQUISAR é preciso um buscador:\n"
+                  "  1. SearXNG (próprio da empresa, sem custo, privado)\n  2. Brave Search (chave de API, tem plano grátis)\n"
+                  "  3. Tavily (chave de API)")
+    choice = Prompt.ask("Qual usar?", choices=["1", "2", "3"], default="2")
+    values: dict[str, str] = {}
+    if choice == "1":
+        values["HATCLI_SEARCH_URL"] = Prompt.ask("Endereço do SearXNG (ex.: https://busca.suaempresa.com)").strip()
+    elif choice == "2":
+        values["BRAVE_API_KEY"] = Prompt.ask("BRAVE_API_KEY", password=True).strip()
+    else:
+        values["TAVILY_API_KEY"] = Prompt.ask("TAVILY_API_KEY", password=True).strip()
+    if not any(values.values()):
+        _fail("Nada informado.")
+    save_user_env(values)
+    for key, value in values.items():
+        os.environ[key] = value
+    console.print(f"[{ui.OK}]✓ Gravado em ~/.hatcli/.env[/]")
+    console.print(Markdown(web.status()))
+
+
+@web_app.command("fetch")
+def web_fetch_command(url: str, inicio: int = typer.Option(0, "--inicio", help="Posição para continuar uma página longa")) -> None:
+    """Testa a leitura de uma página (a mesma ferramenta que o modelo usa)."""
+    from . import policy, web
+
+    if not web.enabled():
+        _fail("A internet está desligada (veja /permissoes).")
+    try:
+        console.print(escape(web.fetch(url, inicio)))
+    except web.WebError as exc:
+        _fail(str(exc))
 
 
 # ------------------------------------------------------------ configuração

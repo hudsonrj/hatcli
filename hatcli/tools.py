@@ -133,6 +133,15 @@ def grep_files(pattern: str, path: str = ".", include: str | None = None) -> str
         return f"ERRO na busca: {exc}"
 
 
+def save_report(path: str, content: str) -> str:
+    from . import documents
+
+    try:
+        return documents.save(path, content)
+    except ValueError as exc:
+        return f"ERRO: {exc}"
+
+
 def _tool(fn, description: str, required: list[str], **props: str) -> dict[str, Any]:
     return {
         "fn": fn,
@@ -154,6 +163,11 @@ NATIVE_TOOLS: dict[str, dict[str, Any]] = {
         _tool(read_file, "Lê o conteúdo de um arquivo de texto.", ["path"], path="Caminho do arquivo"),
         _tool(write_file, "Cria ou sobrescreve um arquivo.", ["path", "content"],
               path="Caminho do arquivo", content="Conteúdo completo"),
+        _tool(save_report, "Salva um relatório ou documento para pessoas (não código): escreva o conteúdo em Markdown "
+                           "(títulos #, listas, tabelas | a | b |, **negrito**) e o formato vem da extensão do arquivo: "
+                           ".docx (Word), .xlsx (Excel: cada tabela vira uma aba), .html, .csv (primeira tabela), .md.",
+              ["path", "content"], path="Caminho com extensão, ex. relatorios/status-semanal.docx",
+              content="Conteúdo em Markdown"),
         _tool(edit_file, "Substitui um trecho único de um arquivo.", ["path", "old_text", "new_text"],
               path="Caminho do arquivo", old_text="Trecho exato atual", new_text="Novo trecho"),
         _tool(list_files, "Lista arquivos por padrão glob.", ["pattern"],
