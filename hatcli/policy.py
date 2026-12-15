@@ -26,6 +26,7 @@ from pathlib import Path
 import yaml
 
 from . import paths
+from .config import setting
 
 CAPS = ("terminal", "escrita", "internet", "leitura-externa", "skills")
 STATES = ("on", "ask", "off")
@@ -80,7 +81,7 @@ def admin_files() -> list[Path]:
     from . import org
 
     found = []
-    if env := os.getenv("HATCLI_POLICY"):
+    if env := setting("HATCLI_POLICY"):
         found.append(Path(env).expanduser())
     found.append(Path("/etc/hatcli/policy.yml"))
     if org.exists():
@@ -113,7 +114,7 @@ _cache: tuple[tuple, Effective] | None = None
 def _signature() -> tuple:
     files = [*admin_files(), user_file()]
     return (tuple((str(f), f.stat().st_mtime_ns if f.is_file() else 0) for f in files),
-            os.getenv("HATCLI_WEB"), os.getenv("HATCLI_WEB_ALLOW"), os.getenv("HATCLI_WEB_DENY"), str(Path.cwd()))
+            setting("HATCLI_WEB"), setting("HATCLI_WEB_ALLOW"), setting("HATCLI_WEB_DENY"), str(Path.cwd()))
 
 
 def load() -> Effective:
@@ -163,7 +164,7 @@ def load() -> Effective:
     eff.write_paths = admin_write if admin_write is not None else (write_lists[0] if write_lists else None)
     if admin_allow is not None:
         eff.web_allow = admin_allow
-    if os.getenv("HATCLI_WEB", "1").strip().lower() in ("0", "false", "off", "no", "nao"):
+    if (setting("HATCLI_WEB") or "1").strip().lower() in ("0", "false", "off", "no", "nao"):
         eff.states["internet"] = "off"
         eff.locked.setdefault("internet", "HATCLI_WEB=0")
     _cache = (sig, eff)

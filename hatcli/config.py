@@ -38,6 +38,11 @@ def read_values() -> dict[str, str]:
     return values
 
 
+def setting(name: str, default: str = "") -> str:
+    """Valor de uma variável: do ambiente ou do .env (do usuário, e do projeto se for confiável)."""
+    return read_values().get(name, default)
+
+
 def _number(value, cast, default):
     try:
         return cast(value)

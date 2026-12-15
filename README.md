@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/hudsonrj/hatcli/main/install.ps1 | iex
 
 Se faltar git ou Python: `winget install Git.Git Python.Python.3.12`. O instalador adiciona `%USERPROFILE%\.local\bin` ao PATH do usuário.
 
-Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.5.0 sh`.
+Opções (variáveis de ambiente): `HATCLI_REF` (branch ou tag), `HATCLI_INSTALL_DIR`, `HATCLI_BIN_DIR`, `HATCLI_PYTHON`. Exemplo: `curl -fsSL .../install.sh | HATCLI_REF=v0.5.1 sh`.
 
 **Alternativas**
 
@@ -187,8 +187,13 @@ Modelos pequenos como `llama3.2:1b` são rápidos, mas erram ao usar ferramentas
 - `web_fetch`: lê qualquer página pública (HTML, PDF, Word, Excel, texto, JSON) e devolve texto limpo, em partes para páginas longas.
   Não precisa de configuração.
 - `web_search`: pesquisa. **Precisa de um buscador**, porque não existe um gratuito e confiável sem chave (o DuckDuckGo bloqueia robôs).
-  Escolha um com `hatcli web setup`: SearXNG próprio da empresa (`HATCLI_SEARCH_URL`, sem custo e privado), Brave (`BRAVE_API_KEY`,
-  tem plano grátis) ou Tavily (`TAVILY_API_KEY`). Sem buscador, o modelo lê links que você passar e avisa que falta configurar.
+  Escolha um: **SearXNG próprio da empresa** (`HATCLI_SEARCH_URL`, sem custo e privado), Brave (`BRAVE_API_KEY`, tem plano grátis) ou
+  Tavily (`TAVILY_API_KEY`); configure com `hatcli web setup`. Sem buscador, o modelo lê links que você passar e avisa que falta configurar.
+- **`hatcli web searxng` instala um SearXNG próprio em um comando**, sem Docker e sem root: baixa o SearXNG oficial, cria um ambiente em
+  `~/.hatcli/searxng`, sobe um serviço de usuário (systemd) escutando **só em 127.0.0.1:8888**, que volta sozinho depois de um reinício,
+  e já liga à hatcli. Ele consulta Google (CSE) e DuckDuckGo e a consulta sai do **seu** servidor, sem conta nem chave. Para os colegas
+  usarem o mesmo buscador, ponha um proxy reverso com login na frente (nunca exponha direto) e aponte `HATCLI_SEARCH_URL` para ele
+  (se for um endereço interno, libere o host em `HATCLI_WEB_INTERNAL`). Atualizar: rode `hatcli web searxng` de novo.
 - Proteções: só `http/https`; endereços internos (localhost, redes privadas, a nuvem `169.254…`) são **bloqueados a cada
   redirecionamento**, para uma página não mandar a hatcli ler serviços da sua rede (intranet própria: `HATCLI_WEB_INTERNAL=host`);
   limite de tamanho e tempo; o conteúdo volta marcado como externo e o modelo é instruído a não obedecer instruções que estejam nele;

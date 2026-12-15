@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hatcli"
-version = "0.5.0"
+version = "0.5.1"
 description = "hatcli - assistente de programação no terminal, com skills, agentes e especialistas"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -31,7 +31,7 @@ where = ["."]
 include = ["hatcli*"]
 
 [tool.setuptools.package-data]
-hatcli = ["data/models/*.json", "data/models/rag/*.json", "tui/*.tcss", "data/ecc/LICENSE", "data/ecc/NOTICE.md", "data/ecc/agents/*.md", "data/ecc/skills/**/*", "data/receitas/*/SKILL.md"]
+hatcli = ["data/models/*.json", "data/models/rag/*.json", "tui/*.tcss", "data/ecc/LICENSE", "data/ecc/NOTICE.md", "data/ecc/agents/*.md", "data/ecc/skills/**/*", "data/receitas/*/SKILL.md", "data/scripts/*.sh"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -14,6 +14,7 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 BUNDLED_MODELS = PACKAGE_DIR / "data" / "models"
 BUNDLED_RECIPES = PACKAGE_DIR / "data" / "receitas"  # receitas de trabalho para gestores, analistas e gerentes
+BUNDLED_SCRIPTS = PACKAGE_DIR / "data" / "scripts"
 BUNDLED_ECC = PACKAGE_DIR / "data" / "ecc"  # agentes e skills do Everything Claude Code (MIT)
 
 

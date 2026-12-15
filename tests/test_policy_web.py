@@ -6,6 +6,7 @@ from typer.testing import CliRunner
 
 from conftest import Fake
 from hatcli import commands, documents, org, policy, web
+from hatcli.config import setting
 from hatcli.cli import app
 from hatcli.engine import Engine
 from hatcli.provider import LLMResponse
@@ -305,3 +306,49 @@ def test_cli_permissions_command_shows_table_and_changes(isolated):
     assert runner.invoke(app, ["permissoes", "foguete", "off"]).exit_code == 1
     assert runner.invoke(app, ["permissoes", "reset"]).exit_code == 0 and policy.state("terminal") == "on"
     assert "Internet" in runner.invoke(app, ["web", "status"]).output or "internet" in runner.invoke(app, ["web", "status"]).output
+
+
+def test_settings_are_read_from_the_user_env_file_not_only_from_the_environment(isolated):
+    from hatcli import paths
+    from hatcli.config import save_user_env
+
+    assert web.backend() == "" and "web_search" not in tool_names(Engine(provider=Fake(), autosave=False))
+    save_user_env({"HATCLI_SEARCH_URL": "http://127.0.0.1:8888"})
+    assert web.backend() == "searxng"                                                    # veio do ~/.hatcli/.env
+    assert "web_search" in tool_names(Engine(provider=Fake(), autosave=False))
+    save_user_env({"HATCLI_WEB": "0"})
+    assert policy.state("internet") == "off" and "web_fetch" not in tool_names(Engine(provider=Fake(), autosave=False))
+    assert paths.env_file().is_file()
+
+
+def test_local_search_server_is_accepted_but_other_internal_hosts_are_not(isolated, monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"results": [{"title": "T", "url": "https://a.test", "content": "c"}]})
+
+    monkeypatch.setenv("HATCLI_SEARCH_URL", "http://127.0.0.1:8888")                   # o SearXNG próprio roda em localhost
+    assert "https://a.test" in web.search("x", client=client(handler)) and seen
+    monkeypatch.setenv("HATCLI_SEARCH_URL", "http://intranet.test:8888")               # outro host interno: precisa ser liberado
+    assert "ERRO" in web.search("x", client=client(handler))
+    monkeypatch.setenv("HATCLI_WEB_INTERNAL", "intranet.test")
+    assert "https://a.test" in web.search("x", client=client(handler))
+
+
+def test_searxng_installer_is_bundled_and_the_command_checks_prerequisites(isolated, monkeypatch):
+    import subprocess
+
+    from hatcli import paths
+
+    script = paths.BUNDLED_SCRIPTS / "install-searxng.sh"
+    text = script.read_text()
+    assert script.is_file() and "127.0.0.1" in text and "github.com/searxng/searxng" in text
+    assert "limiter: false" in text and "public_instance: false" in text
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0                    # sintaxe válida
+    monkeypatch.delenv("HATCLI_SEARCH_URL", raising=False)   # o comando exporta a variável: o monkeypatch desfaz no fim
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **k: calls.append(cmd) or type("R", (), {"returncode": 0})())
+    result = runner.invoke(app, ["web", "searxng", "--sim", "--pasta", str(isolated / "sx"), "--porta", "9911"])
+    assert result.exit_code == 0 and calls[0][0] == "bash" and calls[0][-2:] == [str(isolated / "sx"), "9911"]
+    assert web.backend() == "searxng" and "9911" in setting("HATCLI_SEARCH_URL")

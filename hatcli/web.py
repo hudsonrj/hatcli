@@ -25,6 +25,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from . import __version__, policy
+from .config import setting
 
 MAX_BYTES = 3_000_000
 TIMEOUT = 20.0
@@ -43,17 +44,17 @@ def enabled() -> bool:
 
 def backend() -> str:
     """Buscador configurado: searxng | brave | tavily | '' (nenhum)."""
-    if os.getenv("HATCLI_SEARCH_URL"):
+    if setting("HATCLI_SEARCH_URL"):
         return "searxng"
-    if os.getenv("BRAVE_API_KEY"):
+    if setting("BRAVE_API_KEY"):
         return "brave"
-    if os.getenv("TAVILY_API_KEY"):
+    if setting("TAVILY_API_KEY"):
         return "tavily"
     return ""
 
 
 def _domains(name: str) -> list[str]:
-    return [d.strip().lower().lstrip(".") for d in os.getenv(name, "").split(",") if d.strip()]
+    return [d.strip().lower().lstrip(".") for d in setting(name).split(",") if d.strip()]
 
 
 def _matches(host: str, domains: list[str]) -> bool:
@@ -247,20 +248,20 @@ def search(query: str, limit: int = 6, client: httpx.Client | None = None) -> st
     client = client or _client()
     try:
         if kind == "searxng":
-            base = os.environ["HATCLI_SEARCH_URL"].rstrip("/")
+            base = setting("HATCLI_SEARCH_URL").rstrip("/")
             _check_url_for_search(base)
             r = client.get(f"{base}/search", params={"q": query, "format": "json", "language": "pt-BR"})
             r.raise_for_status()
             rows = [(x.get("title", ""), x.get("url", ""), x.get("content", "")) for x in r.json().get("results", [])]
         elif kind == "brave":
             r = client.get("https://api.search.brave.com/res/v1/web/search", params={"q": query, "count": limit},
-                           headers={"X-Subscription-Token": os.environ["BRAVE_API_KEY"], "Accept": "application/json"})
+                           headers={"X-Subscription-Token": setting("BRAVE_API_KEY"), "Accept": "application/json"})
             r.raise_for_status()
             rows = [(x.get("title", ""), x.get("url", ""), x.get("description", ""))
                     for x in (r.json().get("web") or {}).get("results", [])]
         else:
             r = client.post("https://api.tavily.com/search", json={"query": query, "max_results": limit},
-                            headers={"Authorization": f"Bearer {os.environ['TAVILY_API_KEY']}"})
+                            headers={"Authorization": f"Bearer {setting("TAVILY_API_KEY")}"})
             r.raise_for_status()
             rows = [(x.get("title", ""), x.get("url", ""), x.get("content", "")) for x in r.json().get("results", [])]
     except httpx.HTTPStatusError as exc:

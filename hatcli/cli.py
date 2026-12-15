@@ -810,8 +810,8 @@ def web_setup() -> None:
     from . import web
 
     console.print("Ler páginas (web_fetch) já funciona sem configurar. Para PESQUISAR é preciso um buscador:\n"
-                  "  1. SearXNG (próprio da empresa, sem custo, privado)\n  2. Brave Search (chave de API, tem plano grátis)\n"
-                  "  3. Tavily (chave de API)")
+                  "  1. SearXNG que a empresa já tem (informe o endereço)\n  2. Brave Search (chave de API, tem plano grátis)\n"
+                  "  3. Tavily (chave de API)\n  Para instalar um SearXNG próprio agora: hatcli web searxng")
     choice = Prompt.ask("Qual usar?", choices=["1", "2", "3"], default="2")
     values: dict[str, str] = {}
     if choice == "1":
@@ -826,6 +826,35 @@ def web_setup() -> None:
     for key, value in values.items():
         os.environ[key] = value
     console.print(f"[{ui.OK}]✓ Gravado em ~/.hatcli/.env[/]")
+    console.print(Markdown(web.status()))
+
+
+@web_app.command("searxng")
+def web_searxng(
+    pasta: str = typer.Option("", "--pasta", help="Onde instalar (padrão: ~/.hatcli/searxng)"),
+    porta: int = typer.Option(8888, "--porta", help="Porta local (só 127.0.0.1)"),
+    sim: bool = typer.Option(False, "--sim", "-y", help="Não pede confirmação"),
+) -> None:
+    """Instala um SearXNG próprio (buscador privado, sem custo) e liga à hatcli. Sem Docker nem root."""
+    import shutil
+    import subprocess
+
+    script = paths.BUNDLED_SCRIPTS / "install-searxng.sh"
+    if not script.is_file() or not shutil.which("bash") or not shutil.which("git"):
+        _fail("Precisa de bash e git, e do script que vem com a hatcli. Veja o README (Internet e permissões).")
+    target = pasta or str(paths.home() / "searxng")
+    console.print(f"Vai baixar o SearXNG oficial (github.com/searxng/searxng), criar um ambiente em {escape(target)}, "
+                  f"abrir um serviço só em 127.0.0.1:{porta} e, se houver systemd de usuário, deixá-lo ligado no boot.")
+    if not sim and not Confirm.ask("Instalar agora?", default=True):
+        raise typer.Exit(0)
+    done = subprocess.run(["bash", str(script), target, str(porta)])
+    if done.returncode != 0:
+        _fail("A instalação falhou; veja as mensagens acima.")
+    save_user_env({"HATCLI_SEARCH_URL": f"http://127.0.0.1:{porta}"})
+    os.environ["HATCLI_SEARCH_URL"] = f"http://127.0.0.1:{porta}"
+    console.print(f"[{ui.OK}]✓ Ligado à hatcli[/] (HATCLI_SEARCH_URL em ~/.hatcli/.env)")
+    from . import web
+
     console.print(Markdown(web.status()))
 
 

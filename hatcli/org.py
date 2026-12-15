@@ -30,6 +30,7 @@ from typing import Callable, Optional
 import yaml
 
 from . import paths
+from .config import setting
 from .models.base import ModelConfig
 from .models.rag import DocumentChunk, LightRAG, extract_text, TEXT_SUFFIXES
 
@@ -48,7 +49,7 @@ def slug(text: str) -> str:
 # ------------------------------------------------------------------ localização
 def org_dir() -> Path:
     """HATCLI_ORG, depois `.hatcli-org` na pasta atual (ou acima), depois ~/.hatcli/org."""
-    if env := os.getenv("HATCLI_ORG"):
+    if env := setting("HATCLI_ORG"):
         return Path(env).expanduser()
     here = Path.cwd()
     for folder in (here, *here.parents):
